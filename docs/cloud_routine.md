@@ -107,6 +107,16 @@ export, so nothing drifts, and writes one file per table and session
 December in even years) the nightly file becomes the new session's and the
 step starts that session's files; the finished session's stay as they are.
 
+In practice the switch comes a week early: from December 1 of an even year the
+nightly files are the new session's and hold no bills until it convenes, so
+the step reports `session=none bills=0 pushed=False` and exits cleanly (it used
+to log `ERROR ... the export lists no measures`). The finished session's last
+day is in the file written that night (`pubinfo_daily_Mon.zip` on 2026-12-01)
+until the weekday comes round again; publish it from there before it is
+overwritten: `python build_california_bills.py --zip
+https://downloads.leginfo.legislature.ca.gov/pubinfo_daily_<Day>.zip`. Done for
+2025-2026 on 2026-12-03 (90,805 actions, through November 30).
+
 This step needs `downloads.leginfo.legislature.ca.gov` on the network allowlist
 and write access to `chrissoria/california-bills` for the cloud token. Without
 either it logs an ERROR line saying which (`California export not reached:
