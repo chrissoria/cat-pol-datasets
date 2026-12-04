@@ -54,12 +54,17 @@ def enrich_truthsocial_media(
 
         for yf_ticker, col_prefix in TS_TICKERS.items():
             try:
-                daily = yf.download(
-                    yf_ticker,
-                    start=min_date,
-                    end=pd.Timestamp.now().strftime("%Y-%m-%d"),
-                    progress=False,
-                )
+                daily = pd.DataFrame()
+                for attempt in range(3):  # an empty answer is asked for again (see the intraday bars below)
+                    daily = yf.download(
+                        yf_ticker,
+                        start=min_date,
+                        end=pd.Timestamp.now().strftime("%Y-%m-%d"),
+                        progress=False,
+                    )
+                    if not daily.empty:
+                        break
+                    sleep_time.sleep(5 * (attempt + 1))
                 if not daily.empty:
                     daily = daily.droplevel("Ticker", axis=1) if isinstance(daily.columns, pd.MultiIndex) else daily
                     if isinstance(daily.columns, pd.MultiIndex):
@@ -72,8 +77,20 @@ def enrich_truthsocial_media(
 
                 intraday_cache = checkpoint_dir / f"{col_prefix}_intraday.parquet"
                 frames = []
-                for interval, period in [("1m", "7d"), ("5m", "60d"), ("1h", "730d")]:
-                    data = yf.download(yf_ticker, period=period, interval=interval, progress=False)
+                for interval, days in [("1m", 7), ("5m", 59), ("1h", 729)]:
+                    # An explicit start inside Yahoo's window. With `period=` yfinance starts a fund younger than the
+                    # period at its first trading day (IBIT: 2024-01-11), past the 730 days Yahoo serves hourly bars
+                    # for, and gets nothing (seen 2026-12-03). An empty answer is asked for again: DIA's came back
+                    # empty once with a TypeError inside yfinance and whole on the next try.
+                    now = pd.Timestamp.now(tz="UTC")
+                    data = pd.DataFrame()
+                    for attempt in range(3):
+                        data = yf.download(yf_ticker, start=(now - pd.Timedelta(days=days)).strftime("%Y-%m-%d"),
+                                           end=(now + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                                           interval=interval, progress=False)
+                        if not data.empty:
+                            break
+                        sleep_time.sleep(5 * (attempt + 1))
                     if not data.empty:
                         data = data.droplevel("Ticker", axis=1) if isinstance(data.columns, pd.MultiIndex) else data
                         if isinstance(data.columns, pd.MultiIndex):
