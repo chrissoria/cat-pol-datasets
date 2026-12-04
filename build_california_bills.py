@@ -747,13 +747,20 @@ def published(name, session, out_dir):
         return None
 
 
+class NoMeasuresYet(RuntimeError):
+    """The nightly file of a session that has opened but has no bills in it yet."""
+
+
 def build(export, out_dir):
     """Every table for the session the export holds."""
     raw = {name: table(export, name) for name in COLUMNS}
     measures = raw["BILL_TBL"]
     measures = measures[(measures["active_flg"] == "Y") & measures["measure_type"].isin(list(DOC_TYPES) + ["GRP"])]
     if measures.empty:
-        raise RuntimeError("the export lists no measures")
+        # From the end of a session (November 30 of an even year) the nightly file is the next
+        # session's, which has no bills until the Legislature convenes (the first Monday of
+        # December) and introduces some. Normal, not a failure: the finished session is published.
+        raise NoMeasuresYet("the export lists no measures yet (a new session with no bills introduced)")
     session_year = measures["session_year"].mode()[0]
     measures = measures[measures["session_year"] == session_year]
     session = session_label(session_year)
@@ -848,6 +855,10 @@ def main(argv=None):
         return 1
     try:
         session, tables, counts = build(export, args.out)
+    except NoMeasuresYet as e:
+        log.info(f"{e}; nothing to publish")
+        log.info(f"RESULT: california-bills session=none bills=0 source={source.rsplit('/', 1)[-1]} pushed=False")
+        return 0
     except Exception as e:
         log.error(f"California tables not built: {e}")
         return 1
