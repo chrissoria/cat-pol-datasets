@@ -226,7 +226,8 @@ def enrich_truthsocial_media(
     try:
         import cat_pol as pol
 
-        if hf_api_key:
+        from lib import labeler
+        if True:  # written on the Claude subscription (lib/labeler.py)
             needs_summary = updated[
                 (updated["media_urls"].str.len() > 0)
                 & (~updated["media_urls"].str.lower().str.endswith(".mp4"))
@@ -251,11 +252,10 @@ def enrich_truthsocial_media(
                             input_data=batch_urls,
                             format="alt-text",
                             tone=None,
-                            user_model="qwen/qwen2.5-vl-72b-instruct:novita",
-                            model_source="huggingface",
-                            api_key=hf_api_key,
+                            user_model=labeler.MODEL,
+                            model_source=labeler.SOURCE,
                             description="Images posted by Donald Trump on Truth Social",
-                            thinking_budget=0,
+                            thinking_budget=labeler.THINKING_BUDGET,
                         )
                         for i, (orig_idx, _) in enumerate(batch.iterrows()):
                             if i < len(result) and result.iloc[i].get("processing_status") == "success":

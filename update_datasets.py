@@ -186,6 +186,19 @@ def main() -> None:
         if city_configs:
             classify_updated_ordinances(log, city_configs=city_configs, dry_run=False)
 
+    # Bill summaries are in no other schedule (the cloud run pulls bills only). With the federal sources, write the
+    # summaries the bills are missing, on the Claude subscription (lib/labeler.py). Never fatal.
+    if not args.dry_run and "fed" in cities:
+        try:
+            import summarize_federal_bills
+            from lib import labeler
+            summarize_federal_bills.main(["--model-source", labeler.SOURCE, "--model", labeler.MODEL,
+                                          "--thinking-budget", str(labeler.THINKING_BUDGET), "--workers", "2", "--max", "500"])
+        except BaseException as e:
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            log.error(f"Bill summaries not written: {type(e).__name__}: {e}")
+
     sys.exit(max(results.values()) if results else 0)
 
 
