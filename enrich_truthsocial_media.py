@@ -253,8 +253,8 @@ def enrich_truthsocial_media(
             ]
             if len(needs_summary) > 0:
                 log.info(f"{tag} Summarizing {len(needs_summary)} new images...")
-                for batch_start in range(0, len(needs_summary), 25):
-                    batch = needs_summary.iloc[batch_start:batch_start + 25]
+                for batch_start in range(0, len(needs_summary), 100):
+                    batch = needs_summary.iloc[batch_start:batch_start + 100]
 
                     def pick_image(media_str: str) -> str:
                         for url in str(media_str).split(";"):
@@ -273,11 +273,12 @@ def enrich_truthsocial_media(
                             model_source=labeler.SOURCE,
                             description="Images posted by Donald Trump on Truth Social",
                             thinking_budget=labeler.THINKING_BUDGET,
+                            max_workers=labeler.WORKERS,
                         )
                         for i, (orig_idx, _) in enumerate(batch.iterrows()):
                             if i < len(result) and result.iloc[i].get("processing_status") == "success":
                                 updated.at[orig_idx, "image_alt_text"] = result.iloc[i].get("summary", "")
-                        log.info(f"{tag} Image batch {batch_start // 25 + 1}: done")
+                        log.info(f"{tag} Image batch {batch_start // 100 + 1}: done")
                     except Exception as e:
                         log.warning(f"{tag} Image batch failed: {e}")
             else:
