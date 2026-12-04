@@ -46,6 +46,7 @@ ACTIONS = ["tariff", "sanction", "export control", "military", "trade deal", "re
            "crypto policy", "company-specific", "other policy", "none"]
 STAGES = ["threatened", "announced", "enacted", "paused or reversed", "none"]
 TONES = ["positive", "negative", "mixed", "none"]
+MAX_FAILURES_IN_A_ROW = 50
 COLUMNS = ["mkt_relevant", "mkt_companies", "mkt_countries", "mkt_sectors", "mkt_action", "mkt_stage",
            "mkt_tariff_rate", "mkt_effective_date", "mkt_company_tone", "mkt_model"]
 
@@ -127,7 +128,7 @@ def extract_market_fields(updated: pd.DataFrame, log: logging.Logger, tag: str =
         return updated
     log.info(f"{tag} Market facts: extracting from {len(todo)} posts ({labeler.MODEL} via {labeler.SOURCE})")
     client = UnifiedLLMClient(labeler.SOURCE, None, labeler.MODEL)
-    done = failed = 0
+    done = failed = streak = 0
     with concurrent.futures.ThreadPoolExecutor(labeler.WORKERS) as pool:
         futures = {pool.submit(_ask, client, str(row["date"]), str(row["text"])): index for index, row in todo.iterrows()}
         for future in concurrent.futures.as_completed(futures):
@@ -140,11 +141,19 @@ def extract_market_fields(updated: pd.DataFrame, log: logging.Logger, tag: str =
                 for column, value in row.items():
                     updated.at[index, column] = value
                 done += 1
+                streak = 0
             else:
                 failed += 1
+                streak += 1
+            if streak >= MAX_FAILURES_IN_A_ROW:
+                # Every call refused in a row is a usage limit or an outage, not bad posts: stop asking.
+                for pending in futures:
+                    pending.cancel()
+                log.warning(f"{tag} Market facts: {streak} failures in a row; stopping, the rest wait for the next run")
+                break
             if (done + failed) % 500 == 0:
                 log.info(f"{tag} Market facts: {done + failed} of {len(todo)} asked, {failed} failed")
-    log.info(f"{tag} Market facts: {done} of {len(todo)} posts extracted, {failed} left for the next run")
+    log.info(f"{tag} Market facts: {done} of {len(todo)} posts extracted, {len(todo) - done} left for the next run")
     for column in ("mkt_relevant",):
         updated[column] = pd.to_numeric(updated[column], errors="coerce").astype("Int64")
     updated["mkt_tariff_rate"] = pd.to_numeric(updated["mkt_tariff_rate"], errors="coerce")
