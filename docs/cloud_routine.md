@@ -10,8 +10,22 @@ The routine is an operator. It runs one command and reports what it printed:
 
     python3 build_federal_bills.py --incremental --max-bills 2000 --max-minutes 90
 
-It pulls and organizes bills only. Summaries (`summarize_federal_bills.py`) and
-roll-call votes (`build_federal_votes.py`) are not part of the routine.
+It pulls and organizes bills, and (from 2026-12-03) brings the roll-call votes
+up to date first. Summaries (`summarize_federal_bills.py`) are not part of the
+routine.
+
+**Roll-call votes** (`update_federal_votes.py`, before the bills' vote columns
+are rolled up): reads the House Clerk's and the Senate's own roll-call XML files
+(`clerk.house.gov/evs/<year>/roll<NNN>.xml`,
+`www.senate.gov/legislative/LIS/roll_call_votes/...`) from the roll call after
+the newest one published, keeps the votes on measures, and publishes
+`chrissoria/federal-votes`. It needs `clerk.house.gov` and `www.senate.gov` on
+the network allowlist; without them it logs `ERROR ... roll calls not reached`
+and the run goes on. It reports `RESULT: federal-votes total=… added=… newest=…
+pushed=…`. `federal-votes` had last been updated by hand on 2026-03-29 with the
+older `build_federal_votes.py`, which skipped any bill it had already seen, so
+later votes on those bills were missing; `python update_federal_votes.py --full`
+reads the whole Congress again (done 2026-12-03).
 
 ## 1. What a run does
 
@@ -142,6 +156,15 @@ tables, since the repository is cloned afresh for every run, reads what is
 recent again, and refuses to publish fewer votes than are published. Each
 script ends with `RESULT: ca-counties …` or `RESULT: ca-cities …`
 `steps=<n> failed=<names> pushed=<True|False>`.
+
+The last step of each is `build_chamber_snapshot.py --stale <dataset>`: it
+rebuilds every Capitol World room (`world/<place>/chamber.json.gz`) whose
+tables under `raw/<place>/` are newer than the room, and reports `RESULT:
+chamber-files repo=… stale=… rebuilt=… failed=…`. Until 2026-12-03 no step did
+this outside San Diego, and every other room stood at 2026-10-13/14 while its
+tables moved on; all 47 were rebuilt that day. Long Beach's council is not in
+the cities run: its Legistar record ends 2023-10-19 (re-read 2026-12-03, no
+meeting since), so the city's current record is elsewhere and needs a reader.
 
 **Cities** (`run_ca_cities.py`): `build_sd_council.py` (San Diego, meetings
 of the last 120 days, `sandiego.hylandcloud.com`), `build_legistar_council.py

@@ -262,7 +262,39 @@ def upload(path, repo, file=FILE):
     return True
 
 
+def stale_bodies(repo):
+    """The bodies of a dataset whose room file is older than their tables there, or missing.
+
+    The daily county and city runs publish each body's tables under raw/<place>/ but, before
+    2026-12-03, only San Diego's builders rebuilt a room afterwards: the other rooms of
+    ca-county-boards and ca-city-councils stood at 2026-10-13/14 while their tables moved on.
+    """
+    from huggingface_hub import HfApi
+    files = {f.path: f.last_commit.date for f in HfApi(token=bills.HF_TOKEN).list_repo_tree(
+        repo, repo_type="dataset", recursive=True, expand=True) if hasattr(f, "size") and f.last_commit}
+    stale = []
+    for key, body in BODIES.items():
+        if body["repo"] != repo or not body.get("tables", "").startswith("raw/"):
+            continue
+        tables = [when for path, when in files.items() if path.startswith(body["tables"] + "/")]
+        room = files.get(body.get("file", FILE))
+        if tables and (room is None or max(tables) > room):
+            stale.append(key)
+    return stale
+
+
+def refresh(repo):
+    """Rebuild every room of `repo` that is behind its tables. A body that fails is logged and the rest go on."""
+    stale = stale_bodies(repo)
+    failed = [key for key in stale if main(["--body", key]) != 0]
+    log.info(f"RESULT: chamber-files repo={repo} stale={len(stale)} rebuilt={len(stale) - len(failed)} "
+             f"failed={','.join(failed) or 'none'}")
+    return 1 if failed else 0
+
+
 def main(argv=None):
+    if argv and argv[0] == "--stale":  # run_ca_counties / run_ca_cities: python build_chamber_snapshot.py --stale <repo>
+        return refresh(argv[1])
     parser = argparse.ArgumentParser(description="Write the file Capitol World reads for a local body")
     parser.add_argument("--body", choices=sorted(BODIES), default="sd-county", help="whose file to write")
     parser.add_argument("--tables", help="directory holding the tables (default: read them as published)")

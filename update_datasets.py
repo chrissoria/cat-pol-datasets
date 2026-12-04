@@ -147,33 +147,39 @@ def main() -> None:
     cities = [city for city in cities if city not in args.exclude]
 
     for city in cities:
-        if city == "sd":
-            results["San Diego"] = pull_san_diego(log, dry_run=args.dry_run)
-        elif city == "sf":
-            results["San Francisco"] = pull_san_francisco(log, dry_run=args.dry_run)
-        elif city == "sal":
-            results["Salinas"] = pull_salinas(log, dry_run=args.dry_run)
-        elif city in MUNICIPAL_CODES_CITIES:
-            cfg = MUNICIPAL_CODES_CITIES[city]
-            results[cfg["name"]] = pull_municipal_codes_city(city, log, dry_run=args.dry_run)
-        elif city == "la":
-            results["Los Angeles"] = pull_la(log, dry_run=args.dry_run)
-        elif city == "sdco":
-            results["SD County"] = pull_sd_county(log, dry_run=args.dry_run)
-        elif city in FAMILY_CODEPUB_CITIES:
-            cfg = FAMILY_CODEPUB_CITIES[city]
-            results[cfg["name"]] = pull_codepublishing_city(city, log, dry_run=args.dry_run)
-        elif city == "fed":
-            results["Federal"] = pull_federal_laws(log, dry_run=args.dry_run)
-        elif city == "eo":
-            results["Executive Orders"] = pull_executive_orders(log, dry_run=args.dry_run)
-        elif city == "speeches":
-            results["Speeches"] = pull_presidential_speeches(log, dry_run=args.dry_run)
-        elif city == "ts":
-            results["TruthSocial"] = update_trump_truths(log, dry_run=args.dry_run)
-        elif city in FAMILY_LEGISTAR_CITIES:
-            cfg = FAMILY_LEGISTAR_CITIES[city]
-            results[cfg["name"]] = pull_legistar_city(city, log, dry_run=args.dry_run)
+        # One source's failure (an upload timeout, a site down) must not stop the rest: on 2026-11-29
+        # a Salinas push timed out and every source after it went unread.
+        try:
+            if city == "sd":
+                results["San Diego"] = pull_san_diego(log, dry_run=args.dry_run)
+            elif city == "sf":
+                results["San Francisco"] = pull_san_francisco(log, dry_run=args.dry_run)
+            elif city == "sal":
+                results["Salinas"] = pull_salinas(log, dry_run=args.dry_run)
+            elif city in MUNICIPAL_CODES_CITIES:
+                cfg = MUNICIPAL_CODES_CITIES[city]
+                results[cfg["name"]] = pull_municipal_codes_city(city, log, dry_run=args.dry_run)
+            elif city == "la":
+                results["Los Angeles"] = pull_la(log, dry_run=args.dry_run)
+            elif city == "sdco":
+                results["SD County"] = pull_sd_county(log, dry_run=args.dry_run)
+            elif city in FAMILY_CODEPUB_CITIES:
+                cfg = FAMILY_CODEPUB_CITIES[city]
+                results[cfg["name"]] = pull_codepublishing_city(city, log, dry_run=args.dry_run)
+            elif city == "fed":
+                results["Federal"] = pull_federal_laws(log, dry_run=args.dry_run)
+            elif city == "eo":
+                results["Executive Orders"] = pull_executive_orders(log, dry_run=args.dry_run)
+            elif city == "speeches":
+                results["Speeches"] = pull_presidential_speeches(log, dry_run=args.dry_run)
+            elif city == "ts":
+                results["TruthSocial"] = update_trump_truths(log, dry_run=args.dry_run)
+            elif city in FAMILY_LEGISTAR_CITIES:
+                cfg = FAMILY_LEGISTAR_CITIES[city]
+                results[cfg["name"]] = pull_legistar_city(city, log, dry_run=args.dry_run)
+        except Exception as e:
+            log.error(f"{city}: update raised {type(e).__name__}: {e}")
+            results[city] = 1
 
     log.info("=" * 60)
     for city, rc in results.items():
