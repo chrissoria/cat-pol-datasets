@@ -362,6 +362,18 @@ def with_earlier(own, earlier, spec):
         match = [name for name in names if name.split()[-1] == short]
         if " " not in short and len(match) == 1:
             fuller[short] = match[0]
+    # The other way round too (Long Beach): the newer system names a member by family name only and the earlier one by a
+    # title and the name ("Councilwoman Kerr"); the newer short name takes the earlier name last used with it.
+    by_family = {}
+    for full in earlier["members"].sort_values("last_vote")["name"]:
+        by_family[full.split()[-1]] = full
+    newer = {short: by_family[short] for short in names if " " not in short and short in by_family}
+    if newer:
+        own = {name: table.copy() for name, table in own.items()}
+        for name in TABLES:
+            for column in ("member", "mover", "seconder") + (("name",) if name == "members" else ()):
+                if column in own[name].columns:
+                    own[name][column] = own[name][column].replace(newer)
     old = {}
     for name in TABLES:
         table = earlier[name].copy()

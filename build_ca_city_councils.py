@@ -48,8 +48,14 @@ CITIES = {
                            "(\"12356789-yea; 4-nay\"); the agenda says who held each district that day. The minutes, which "
                            "name the members, are not read."},
     "oakland-council": {**LEGISTAR, "folder": "legistar/oakland", "repo": "chrissoria/oakland-council", "daily": True},
-    "long-beach-council": {**LEGISTAR, "folder": "legistar/long-beach", "repo": "chrissoria/long-beach-council",
-                           "note": "Its record in Legistar ends in 2023, when the City left that system."},
+    # Long Beach left Legistar in October 2023 for PrimeGov. PrimeGov is its record now; Legistar's is kept as `earlier`.
+    "long-beach-council": {"system": "PrimeGov, and Legistar before October 2023", "read_from": boards.PAGE,
+                           "builder": "build_primegov_board.py", "folder": "primegov/long-beach-council",
+                           "site": "https://longbeach.primegov.com/public/portal",
+                           "repo": "chrissoria/long-beach-council", "daily": True,
+                           "earlier": {**LEGISTAR, "folder": "legistar/long-beach", "mark": "l", "read_from": boards.SYSTEM},
+                           "note": "From 2004 to October 2023 the record is the City's Legistar; since then, votes are read "
+                                   "from the minutes the City publishes as pages in PrimeGov."},
     "fresno-council": {**LEGISTAR, "folder": "legistar/fresno", "repo": "chrissoria/fresno-council", "daily": True},
     "salinas-council": {**LEGISTAR, "folder": "legistar/salinas", "repo": "chrissoria/salinas-council", "daily": True},
 }
