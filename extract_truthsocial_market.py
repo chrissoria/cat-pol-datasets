@@ -121,8 +121,10 @@ def extract_market_fields(updated: pd.DataFrame, log: logging.Logger, tag: str =
     when = pd.to_datetime(updated["datetime"], errors="coerce", utc=True)
     todo = updated[(when >= pd.Timestamp(SINCE, tz="UTC")) & updated["mkt_model"].isna()
                    & (updated["text"].fillna("").str.strip().str.len() > 20)]
-    if limit:
-        todo = todo.head(limit)
+    cap = limit or labeler.MARKET_FACTS_PER_RUN
+    if len(todo) > cap:
+        log.info(f"{tag} Market facts: {len(todo)} wait; asking the newest {cap} this run")
+        todo = todo.assign(_when=when[todo.index]).sort_values("_when", ascending=False).drop(columns="_when").head(cap)
     if todo.empty:
         log.info(f"{tag} Market facts: nothing new to extract")
         return updated

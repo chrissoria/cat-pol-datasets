@@ -15,3 +15,8 @@ THINKING_BUDGET = int(os.getenv("CATPOL_LABEL_THINKING", "1024"))  # cat-stack m
 WORKERS = int(os.getenv("CATPOL_LABEL_WORKERS", "4"))
 IMAGES_PER_RUN = int(os.getenv("CATPOL_IMAGES_PER_RUN", "300"))  # images described each run, newest first; the rest wait
 ORDINANCES_PER_RUN = int(os.getenv("CATPOL_ORDINANCES_PER_RUN", "500"))  # ordinances labelled a run, newest first
+MARKET_FACTS_PER_RUN = int(os.getenv("CATPOL_MARKET_FACTS_PER_RUN", "1000"))  # posts asked for mkt_ facts a run, newest first
+# These caps exist because the labeller shares the Claude subscription's 5-hour limit with the cloud routines
+# (Strategy A at 12:45, 19:00, 21:20 UTC; federal 13:00, cities 14:00, counties 14:30). On 2026-12-04 a local
+# backfill used the window up and every morning routine was refused. Raise a cap only for a one-off run that will
+# finish well before 12:30 UTC.
