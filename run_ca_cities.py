@@ -24,7 +24,11 @@ STEPS = (
     ("build_legistar_council", ["--city", "oakland"], "Oakland council tables"),
     ("build_legistar_council", ["--city", "fresno"], "Fresno council tables"),
     ("build_legistar_council", ["--city", "salinas"], "Salinas council tables"),
+    # Not Long Beach: its Legistar record ends 2023-10-19 (a re-read on 2026-12-03 found no meeting since), so the city
+    # keeps its record somewhere else now and needs a reader of its own before it can be in the daily run.
     ("build_berkeley", [], "Berkeley ordinances"),
+    # Last: rebuild each Capitol World room (world/<city>/chamber.json.gz) that is now behind its tables.
+    ("build_chamber_snapshot", ["--stale", "chrissoria/ca-city-councils"], "Capitol World rooms"),
 )
 
 

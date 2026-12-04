@@ -25,6 +25,9 @@ STEPS = (
     # Last, since it is the longest: San Diego County's tables copied into the one dataset of county boards, and the
     # counties longest unread read again. Each county's turn comes every few days.
     ("build_ca_county_boards", ["--read", "--minutes", "{minutes}"], "County boards"),
+    # Last: rebuild each Capitol World room (world/<county>/chamber.json.gz) that is now behind its tables. Until
+    # 2026-12-03 nothing did, and every room but San Diego's stood at 2026-10-13 while the tables moved on.
+    ("build_chamber_snapshot", ["--stale", "chrissoria/ca-county-boards"], "Capitol World rooms"),
 )
 
 
