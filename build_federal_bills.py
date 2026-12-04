@@ -933,6 +933,17 @@ def main():
     else:
         combined = new_df
 
+    # Roll-call votes first (update_federal_votes.py: the chambers' own XML files), so the vote columns rolled up
+    # below are current. The votes dataset was last updated by hand in March 2026. Never fatal.
+    if not args.dry_run:
+        try:
+            import update_federal_votes
+            update_federal_votes.main([])
+        except BaseException as e:  # never fatal, a panic in a library's import included (not KeyboardInterrupt)
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            log.warning(f"Federal votes not updated: {e}")
+
     vote_rollups = build_vote_aggregates()
     if not vote_rollups.empty:
         combined["bill_number"] = combined["bill_number"].astype(str)
