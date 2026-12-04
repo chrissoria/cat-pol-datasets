@@ -56,12 +56,9 @@ def classify_truthsocial_posts(
 
     try:
         import cat_pol as pol
+        from lib import labeler
 
-        openai_key = os.getenv("OPENAI_API_KEY")
-        anthropic_key = os.getenv("ANTHROPIC_API_KEY")
-        google_key = os.getenv("GOOGLE_API_KEY")
-
-        if hf_api_key and openai_key and anthropic_key and google_key:
+        if True:  # the labeler runs on the Claude subscription (lib/labeler.py); no keys are needed
             for col in CAT_COLS:
                 if col not in updated.columns:
                     updated[col] = pd.NA
@@ -72,30 +69,33 @@ def classify_truthsocial_posts(
                 & (pd.to_datetime(updated["datetime"], errors="coerce") >= "2024-11-05")
             ]
             if len(needs_classify) > 0:
-                log.info(f"{tag} Classifying {len(needs_classify)} new text posts (5-model ensemble)...")
+                log.info(f"{tag} Classifying {len(needs_classify)} new text posts ({labeler.MODEL} via {labeler.SOURCE})...")
                 try:
                     result = pol.classify(
                         input_data=needs_classify["text"].tolist(),
                         categories=CAT_NAMES,
                         document_context="Trump Truth Social posts",
                         system_prompt=CAT_SYSTEM_PROMPT,
-                        models=[
-                            ("meta-llama/llama-4-maverick-17b-128e-instruct-fp8:novita", "huggingface", hf_api_key, {"creativity": 0}),
-                            ("qwen/qwen3-32b-fp8:novita", "huggingface", hf_api_key, {"creativity": 0}),
-                            ("deepseek/deepseek-v3.2:novita", "huggingface", hf_api_key, {"creativity": 0}),
-                        ],
+                        models=[(labeler.MODEL, labeler.SOURCE, None, {"creativity": 0})],
+                        max_workers=labeler.WORKERS,
                         add_other=False,
                         check_verbosity=False,
                         safety=True,
                         filename="truthsocial_classify_checkpoint",
                         save_directory=str(checkpoint_dir),
-                        thinking_budget=0,
+                        thinking_budget=labeler.THINKING_BUDGET,
                     )
-                    consensus_cols = [c for c in result.columns if "consensus" in c]
+                    # One model gives `category_N`; an ensemble gives `..._consensus`. Only a row that succeeded is
+                    # labelled, so a failed one is asked again on the next run.
+                    label_cols = [c for c in result.columns if "consensus" in c] or \
+                        [c for c in result.columns if c.startswith("category_")]
+                    if "cat_model" not in updated.columns:
+                        updated["cat_model"] = pd.NA
                     for i, (orig_idx, _) in enumerate(needs_classify.iterrows()):
-                        if i < len(result):
-                            for cat_col, cons_col in zip(CAT_COLS, consensus_cols):
-                                updated.at[orig_idx, cat_col] = result.iloc[i].get(cons_col, 0)
+                        if i < len(result) and result.iloc[i].get("processing_status") == "success":
+                            for cat_col, label_col in zip(CAT_COLS, label_cols):
+                                updated.at[orig_idx, cat_col] = result.iloc[i].get(label_col, 0)
+                            updated.at[orig_idx, "cat_model"] = labeler.MODEL
                     classified = result["processing_status"].eq("success").sum()
                     log.info(f"{tag} Classified {classified}/{len(needs_classify)} posts")
                 except Exception as e:
@@ -103,7 +103,7 @@ def classify_truthsocial_posts(
             else:
                 log.info(f"{tag} No new posts to classify")
         else:
-            log.warning(f"{tag} Missing API keys for classification (need HF, OpenAI, Anthropic, Google)")
+            pass
     except Exception as e:
         log.warning(f"{tag} Could not classify posts: {e}")
 

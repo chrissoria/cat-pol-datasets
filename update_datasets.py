@@ -82,12 +82,18 @@ def update_trump_truths(log, dry_run: bool = False) -> int:
     ts_checkpoint_dir = CHECKPOINT_DIR / "truthsocial"
     updated = enrich_truthsocial_media(updated, log, ts_checkpoint_dir, HF_API_KEY, tag=tag)
     updated = classify_truthsocial_posts(updated, log, ts_checkpoint_dir, HF_API_KEY, tag=tag)
+    try:  # market facts for joining posts to prices (extract_truthsocial_market.py); never fatal
+        from extract_truthsocial_market import extract_market_fields, COLUMNS as MKT_COLUMNS
+        updated = extract_market_fields(updated, log, tag=tag)
+    except Exception as e:
+        MKT_COLUMNS = []
+        log.warning(f"{tag} Market facts not extracted: {type(e).__name__}: {e}")
 
     cat_cols = sorted([col for col in updated.columns if col.startswith("cat_")])
     col_order = [
         "date", "time", "day_of_week", "datetime",
         "text", "content_html", "url",
-    ] + cat_cols + [
+    ] + cat_cols + [col for col in MKT_COLUMNS if col in updated.columns] + [
         "post_id",
         "is_president", "is_president_elect",
         "replies_count", "reblogs_count", "favourites_count",
@@ -191,6 +197,19 @@ def main() -> None:
         city_configs = build_ordinance_classify_configs(cities)
         if city_configs:
             classify_updated_ordinances(log, city_configs=city_configs, dry_run=False)
+
+    # Bill summaries are in no other schedule (the cloud run pulls bills only). With the federal sources, write the
+    # summaries the bills are missing, on the Claude subscription (lib/labeler.py). Never fatal.
+    if not args.dry_run and "fed" in cities:
+        try:
+            import summarize_federal_bills
+            from lib import labeler
+            summarize_federal_bills.main(["--model-source", labeler.SOURCE, "--model", labeler.MODEL,
+                                          "--thinking-budget", str(labeler.THINKING_BUDGET), "--workers", "2", "--max", "500"])
+        except BaseException as e:
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            log.error(f"Bill summaries not written: {type(e).__name__}: {e}")
 
     sys.exit(max(results.values()) if results else 0)
 

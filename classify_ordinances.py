@@ -60,10 +60,7 @@ def classify_updated_ordinances(
     dry_run: bool = False,
 ) -> int:
     """Classify unclassified ordinance rows in the configured datasets."""
-    hf_key = get_hf_api_key()
-    if not hf_key:
-        log.info("[Classify] No HuggingFace credential found, skipping classification.")
-        return 0
+    from lib import labeler  # the Claude subscription (lib/labeler.py); no key is needed
 
     import cat_pol as pol
 
@@ -96,9 +93,9 @@ def classify_updated_ordinances(
                 input_data=unclassified["text"].tolist(),
                 categories=CLASSIFY_CATEGORIES,
                 document_context=f"{config['label']} city ordinances",
-                api_key=hf_key,
-                user_model="qwen/qwen2.5-vl-72b-instruct:novita",
-                model_source="huggingface",
+                user_model=labeler.MODEL,
+                model_source=labeler.SOURCE,
+                thinking_budget=labeler.THINKING_BUDGET,
                 add_other=True,
                 check_verbosity=False,
             )

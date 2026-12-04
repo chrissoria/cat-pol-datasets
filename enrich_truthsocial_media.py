@@ -54,12 +54,17 @@ def enrich_truthsocial_media(
 
         for yf_ticker, col_prefix in TS_TICKERS.items():
             try:
-                daily = yf.download(
-                    yf_ticker,
-                    start=min_date,
-                    end=pd.Timestamp.now().strftime("%Y-%m-%d"),
-                    progress=False,
-                )
+                daily = pd.DataFrame()
+                for attempt in range(3):  # an empty answer is asked for again (see the intraday bars below)
+                    daily = yf.download(
+                        yf_ticker,
+                        start=min_date,
+                        end=pd.Timestamp.now().strftime("%Y-%m-%d"),
+                        progress=False,
+                    )
+                    if not daily.empty:
+                        break
+                    sleep_time.sleep(5 * (attempt + 1))
                 if not daily.empty:
                     daily = daily.droplevel("Ticker", axis=1) if isinstance(daily.columns, pd.MultiIndex) else daily
                     if isinstance(daily.columns, pd.MultiIndex):
@@ -72,8 +77,20 @@ def enrich_truthsocial_media(
 
                 intraday_cache = checkpoint_dir / f"{col_prefix}_intraday.parquet"
                 frames = []
-                for interval, period in [("1m", "7d"), ("5m", "60d"), ("1h", "730d")]:
-                    data = yf.download(yf_ticker, period=period, interval=interval, progress=False)
+                for interval, days in [("1m", 7), ("5m", 59), ("1h", 729)]:
+                    # An explicit start inside Yahoo's window. With `period=` yfinance starts a fund younger than the
+                    # period at its first trading day (IBIT: 2024-01-11), past the 730 days Yahoo serves hourly bars
+                    # for, and gets nothing (seen 2026-12-03). An empty answer is asked for again: DIA's came back
+                    # empty once with a TypeError inside yfinance and whole on the next try.
+                    now = pd.Timestamp.now(tz="UTC")
+                    data = pd.DataFrame()
+                    for attempt in range(3):
+                        data = yf.download(yf_ticker, start=(now - pd.Timedelta(days=days)).strftime("%Y-%m-%d"),
+                                           end=(now + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                                           interval=interval, progress=False)
+                        if not data.empty:
+                            break
+                        sleep_time.sleep(5 * (attempt + 1))
                     if not data.empty:
                         data = data.droplevel("Ticker", axis=1) if isinstance(data.columns, pd.MultiIndex) else data
                         if isinstance(data.columns, pd.MultiIndex):
@@ -226,7 +243,8 @@ def enrich_truthsocial_media(
     try:
         import cat_pol as pol
 
-        if hf_api_key:
+        from lib import labeler
+        if True:  # written on the Claude subscription (lib/labeler.py)
             needs_summary = updated[
                 (updated["media_urls"].str.len() > 0)
                 & (~updated["media_urls"].str.lower().str.endswith(".mp4"))
@@ -235,8 +253,8 @@ def enrich_truthsocial_media(
             ]
             if len(needs_summary) > 0:
                 log.info(f"{tag} Summarizing {len(needs_summary)} new images...")
-                for batch_start in range(0, len(needs_summary), 25):
-                    batch = needs_summary.iloc[batch_start:batch_start + 25]
+                for batch_start in range(0, len(needs_summary), 100):
+                    batch = needs_summary.iloc[batch_start:batch_start + 100]
 
                     def pick_image(media_str: str) -> str:
                         for url in str(media_str).split(";"):
@@ -251,16 +269,16 @@ def enrich_truthsocial_media(
                             input_data=batch_urls,
                             format="alt-text",
                             tone=None,
-                            user_model="qwen/qwen2.5-vl-72b-instruct:novita",
-                            model_source="huggingface",
-                            api_key=hf_api_key,
+                            user_model=labeler.MODEL,
+                            model_source=labeler.SOURCE,
                             description="Images posted by Donald Trump on Truth Social",
-                            thinking_budget=0,
+                            thinking_budget=labeler.THINKING_BUDGET,
+                            max_workers=labeler.WORKERS,
                         )
                         for i, (orig_idx, _) in enumerate(batch.iterrows()):
                             if i < len(result) and result.iloc[i].get("processing_status") == "success":
                                 updated.at[orig_idx, "image_alt_text"] = result.iloc[i].get("summary", "")
-                        log.info(f"{tag} Image batch {batch_start // 25 + 1}: done")
+                        log.info(f"{tag} Image batch {batch_start // 100 + 1}: done")
                     except Exception as e:
                         log.warning(f"{tag} Image batch failed: {e}")
             else:
