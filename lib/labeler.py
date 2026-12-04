@@ -14,3 +14,4 @@ SOURCE = os.getenv("CATPOL_LABEL_SOURCE", "claude-agent")
 THINKING_BUDGET = int(os.getenv("CATPOL_LABEL_THINKING", "1024"))  # cat-stack maps <= 2048 tokens to effort "low"
 WORKERS = int(os.getenv("CATPOL_LABEL_WORKERS", "4"))
 IMAGES_PER_RUN = int(os.getenv("CATPOL_IMAGES_PER_RUN", "300"))  # images described each run, newest first; the rest wait
+ORDINANCES_PER_RUN = int(os.getenv("CATPOL_ORDINANCES_PER_RUN", "500"))  # ordinances labelled a run, newest first

@@ -86,6 +86,12 @@ def classify_updated_ordinances(
                 | (existing_df["classification_status"] == "error")
             )
             unclassified = existing_df[mask]
+            if len(unclassified) > labeler.ORDINANCES_PER_RUN:
+                # The backlog (7,917 San Diego rows failed under the dead key) is worked off newest first, a run at a time.
+                log.info(f"{tag} {len(unclassified)} wait; labelling the newest {labeler.ORDINANCES_PER_RUN} this run")
+                order = pd.to_datetime(unclassified.get("date"), errors="coerce") if "date" in unclassified else None
+                unclassified = (unclassified.assign(_d=order).sort_values("_d", ascending=False).drop(columns="_d")
+                                if order is not None else unclassified).head(labeler.ORDINANCES_PER_RUN)
 
             if len(unclassified) == 0:
                 log.info(f"{tag} All ordinances classified. Up to date.")
