@@ -82,12 +82,18 @@ def update_trump_truths(log, dry_run: bool = False) -> int:
     ts_checkpoint_dir = CHECKPOINT_DIR / "truthsocial"
     updated = enrich_truthsocial_media(updated, log, ts_checkpoint_dir, HF_API_KEY, tag=tag)
     updated = classify_truthsocial_posts(updated, log, ts_checkpoint_dir, HF_API_KEY, tag=tag)
+    try:  # market facts for joining posts to prices (extract_truthsocial_market.py); never fatal
+        from extract_truthsocial_market import extract_market_fields, COLUMNS as MKT_COLUMNS
+        updated = extract_market_fields(updated, log, tag=tag)
+    except Exception as e:
+        MKT_COLUMNS = []
+        log.warning(f"{tag} Market facts not extracted: {type(e).__name__}: {e}")
 
     cat_cols = sorted([col for col in updated.columns if col.startswith("cat_")])
     col_order = [
         "date", "time", "day_of_week", "datetime",
         "text", "content_html", "url",
-    ] + cat_cols + [
+    ] + cat_cols + [col for col in MKT_COLUMNS if col in updated.columns] + [
         "post_id",
         "is_president", "is_president_elect",
         "replies_count", "reblogs_count", "favourites_count",
