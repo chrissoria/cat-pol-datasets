@@ -116,6 +116,46 @@ def plain(markup):
     return re.sub(r"\n{3,}", "\n\n", "\n\n".join(line for line in lines if line)).strip()
 
 
+def govinfo_text(doc):
+    """The same order's text from GovInfo, the Government Publishing Office's copy of the Register.
+
+    The Register's own full-text pages send cloud addresses to a bot check
+    (unblock.federalregister.gov). That is a refusal and is not worked around;
+    GovInfo serves the identical published text by package and document number,
+    with the API key the bills pull already uses (api.govinfo.gov is allowlisted).
+    """
+    pub, num = doc.get("publication_date"), doc.get("document_number")
+    if not pub or not num:
+        return ""
+    response = get(f"https://api.govinfo.gov/packages/FR-{pub}/granules/{num}/htm", {"api_key": bills.API_KEY})
+    found = re.search(r"(?is)<pre>(.*)</pre>", response.text)
+    if not found:
+        return ""
+    body = html.unescape(found.group(1)).replace("\r", "")
+    start = re.search(r"(?m)^\s*Executive Order \d+[\w-]* of ", body)
+    if start:
+        body = body[start.start():]          # drop the Register's page header
+    body = re.split(r"(?m)^\s*\[FR Doc\.", body)[0]
+    body = re.sub(r"(?im)^\s*Billing code.*$", "", body)
+    body = re.sub(r"\[\[Page \d+\]\]|<GRAPHIC\(S\)[^>]*>|\(Presidential Sig\.\)", "", body)
+    paragraphs = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", body)]
+    return "\n\n".join(p for p in paragraphs if p and not re.fullmatch(r"[-=]+", p))
+
+
+def order_text(doc):
+    """An order's text: the Register's page first, GovInfo when that is refused or fails."""
+    if doc.get("body_html_url"):
+        try:
+            response = get(doc["body_html_url"])
+            if "unblock." not in response.url:
+                text = plain(response.text)
+                if text:
+                    return text
+        except requests.RequestException as e:
+            log.info(f"Register text refused for {doc.get('document_number')} ({e.__class__.__name__}); trying GovInfo")
+    return govinfo_text(doc)
+
+
 def number_of(value):
     """An order number as digits ("14394"), or "" when there is none."""
     text = "" if value is None else str(value).strip()
@@ -184,9 +224,9 @@ def merge(existing, listing, fetch_text=True):
                 by_number[number] = row
             continue
         text = ""
-        if fetch_text and doc.get("body_html_url"):
+        if fetch_text:
             try:
-                text = plain(get(doc["body_html_url"]).text)
+                text = order_text(doc)
                 time.sleep(0.3)
             except requests.RequestException as e:
                 log.warning(f"No text for order {number or doc.get('document_number')}: {e}")

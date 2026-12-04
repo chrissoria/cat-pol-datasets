@@ -61,6 +61,15 @@ run is unaffected. It reports `RESULT: executive-orders total=… new=…
 newest=… pushed=…`, and it never publishes a table shorter than the one
 already there.
 
+The Register's full-text pages send cloud addresses to a bot check
+(`unblock.federalregister.gov`), seen from 2026-11-26 on: order 14439 sat
+unfetched for a week, the run reporting `new=0` and a WARNING `No text for
+order`. A bot check is a refusal and is not worked around. The text is taken
+instead from GovInfo (`api.govinfo.gov/packages/FR-<date>/granules/<document>/htm`),
+the Government Publishing Office's copy of the same published order, with the
+API key the bills pull uses; `api.govinfo.gov` is already on the allowlist. The
+listing itself still comes from the Register's API, which is not behind the check.
+
 Then it brings `chrissoria/supreme-court-cases` up to date
 (`build_supreme_court.py`, a few minutes): it starts from the published tables,
 rebuilds the cases of the term in progress from Oyez, reads the Court's docket
