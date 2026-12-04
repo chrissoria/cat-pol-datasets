@@ -251,6 +251,12 @@ def enrich_truthsocial_media(
                 & (updated.get("image_alt_text", pd.Series([""] * len(updated))).fillna("").str.len() == 0)
                 & (pd.to_datetime(updated["datetime"], errors="coerce") >= "2024-11-05")
             ]
+            if len(needs_summary) > labeler.IMAGES_PER_RUN:
+                # A few seconds an image on the subscription: a backlog is worked off a run at a time, newest first,
+                # so it never holds up the labels and market facts that follow.
+                log.info(f"{tag} {len(needs_summary)} images wait; describing the newest {labeler.IMAGES_PER_RUN} this run")
+                needs_summary = needs_summary.assign(_when=pd.to_datetime(needs_summary["datetime"], errors="coerce")) \
+                    .sort_values("_when", ascending=False).head(labeler.IMAGES_PER_RUN).drop(columns="_when")
             if len(needs_summary) > 0:
                 log.info(f"{tag} Summarizing {len(needs_summary)} new images...")
                 for batch_start in range(0, len(needs_summary), 100):
