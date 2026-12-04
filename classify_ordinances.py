@@ -78,9 +78,12 @@ def classify_updated_ordinances(
                 log.info(f"{tag} Initializing classification columns (first run).")
                 existing_df["classification_status"] = pd.NA
 
+            # A row whose labelling failed ("error") is asked again: from about 2026-04-01 the dead Hugging Face key
+            # failed every row, and a failure kept as final would never be labelled.
             mask = config["filter"](existing_df) & (
                 existing_df["classification_status"].isna()
                 | (existing_df["classification_status"] == "")
+                | (existing_df["classification_status"] == "error")
             )
             unclassified = existing_df[mask]
 
