@@ -73,6 +73,10 @@ BOARDS = {
     "tulare-county": {"host": "tularecounty", "name": "Tulare", "board": [25]},
     "ventura-county": {"host": "ventura", "name": "Ventura", "board": [1], "votes": False},
     "shasta-county": {"host": "shastacounty", "name": "Shasta", "board": [3], "votes": False},
+    # A city council (its tables go to chrissoria/ca-city-councils). Long Beach left Legistar in October 2023; its record
+    # before that is read from there and kept as its `earlier` record, so pages are read here only from `since` on.
+    "long-beach-council": {"host": "longbeach", "name": "Long Beach", "board": [1], "since": "2023-10-20", "city": True,
+                           "minutes_after": True},
 }
 
 ITEM_COLUMNS = council_tables.COLUMNS["items"] + ["item_id", "meeting_id", "section", "action_on", "number", "attachments"]
@@ -85,7 +89,9 @@ VOTE_COLUMNS = council_tables.COLUMNS["votes"] + ["motion", "motion_text"]
 
 
 def repo_of(key):
-    return f"chrissoria/{key}-board"
+    """The dataset name a reader's tables go by: a county's board, or a city's council (which is routed to the one
+    dataset of city councils by council_tables.publish)."""
+    return f"chrissoria/{key}" if BOARDS[key].get("city") else f"chrissoria/{key}-board"
 
 
 def site_of(key):
@@ -344,6 +350,18 @@ def lines_of(key, page):
                     "section": None, "attachments": "[]"}
         if title or description or any(line["minutes"]):  # a line that says nothing is a gap in the page, not a line
             out.append({**line, "number": number, "title": title, "description": description})
+    if BOARDS[key].get("minutes_after"):
+        # Long Beach's pages are a flat run of tables: an item's (or a heading's) table, then the minutes of it (the
+        # motion, the vote) in plain tables of their own until the next item's. Those are put under the line before them.
+        by_id = {line["id"]: line for line in out}
+        current = None
+        for tag in soup.find_all("table"):
+            if marked(tag):
+                current = by_id.get(f"s{tag['data-sectionid']}" if tag.has_attr("data-sectionid") else str(tag["data-itemid"]))
+                continue
+            if current is None or tag.find_parent("table") is not None or tag.find(marked) is not None:
+                continue  # only the outermost table of a block, so nothing is taken twice
+            current["minutes"] = list(current["minutes"]) + [line for line in lines_in(tag) if line]
     under = None
     for line in out:  # in a page made from a Word document an item is not inside its heading but after it
         if line["heading"]:
@@ -374,6 +392,40 @@ def people(text):
     return names
 
 
+_LABEL_ALONE = re.compile(r"^(Yes|No|Recused|Absent|Abstain(?:ed)?)\s*:\s*$")
+_LABEL_WORD = {"Yes": "AYES", "No": "NOES", "Recused": "RECUSED", "Absent": "ABSENT", "Abstain": "ABSTAIN", "Abstained": "ABSTAIN"}
+
+
+def stacked(lines):
+    """Minutes that write a vote as a stack of lines, as Long Beach's do, in the form motions_in reads.
+
+    `A motion` / `was made by A, seconded by B, to approve ...` becomes `Motion made by A seconded by B to approve ...`;
+    `Yes:` / `6` / `Zendejas, Allen, Kerr` becomes `AYES: Zendejas, Allen, Kerr` (and `No:` / `0` / `None` is dropped).
+    Lines in any other form pass through as they are.
+    """
+    said = [line for line in lines if line is not None]
+    out, at = [], 0
+    while at < len(said):
+        line = said[at]
+        label = _LABEL_ALONE.match(line or "")
+        if label and at + 1 < len(said) and re.fullmatch(r"\d+", (said[at + 1] or "").strip()):
+            count = int(said[at + 1])
+            names = said[at + 2] if count and at + 2 < len(said) else ""
+            if count:
+                out.append(f"{_LABEL_WORD[label[1]]}: {names}")
+            at += 3 if at + 2 < len(said) and (count or (said[at + 2] or "").strip().lower() == "none") else 2
+            continue
+        if re.fullmatch(r"\s*A motion\s*", line or "", re.I) and at + 1 < len(said):
+            line = f"A motion {said[at + 1]}"
+            at += 1
+        made = re.match(r"\s*A motion was made by (.+?),? seconded by (.+?),? to (.*)$", line or "", re.I)
+        if made:
+            line = f"Motion made by {made[1]} seconded by {made[2]} to {made[3]}"
+        out.append(line)
+        at += 1
+    return out
+
+
 def motions_in(lines):
     """The motions in what the minutes say under a line, in order, each with who voted how.
 
@@ -389,7 +441,7 @@ def motions_in(lines):
         return motions[-1]
 
     whole = []
-    for line in lines:
+    for line in stacked(lines):
         if whole and line and _OPEN.search(whole[-1]) and not _CAST.search(line):
             whole[-1] = f"{whole[-1]} {line}"  # the page sets what was moved as a paragraph of its own
         elif line:
@@ -568,16 +620,21 @@ def build(key, base, everything, out_dir, every=100):
     meetings = meetings_table(key, events, bodies(key))
 
     agenda, votes = (council_tables.held(repo_of(key), out_dir, name, base) for name in ("agenda_items", "votes"))
+    was = council_tables.held(repo_of(key), out_dir, "meetings", base)
+    if was is not None and "document_read" not in was.columns:
+        # What is held is another system's record of the same body (Long Beach's Legistar tables, before they were moved
+        # to its earlier record): never start from it, or the two would be mixed in one table.
+        log.info(f"{board['name']}: the tables held are not this reader's; starting afresh")
+        agenda = votes = was = None
     before = 0 if votes is None else len(votes)
     if agenda is None or votes is None:
         agenda, votes = pd.DataFrame(columns=AGENDA_COLUMNS), pd.DataFrame(columns=VOTE_COLUMNS)
     # A page may hold nothing (a meeting brought over from an older system has only its files), and minutes take the
     # place of an agenda long after the meeting, so which page was read is kept with the meetings.
-    was = council_tables.held(repo_of(key), out_dir, "meetings", base)
     read_before = dict(zip(was["meeting_id"], was["document_read"])) if was is not None and "document_read" in was.columns else {}
     meetings["document_read"] = [read_before.get(meeting_id) or "" for meeting_id in meetings["meeting_id"]]
     recent = (datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)).strftime("%Y-%m-%d")
-    wanted = [meeting for meeting in meetings.to_dict("records") if meeting["document_id"]
+    wanted = [meeting for meeting in meetings.to_dict("records") if meeting["document_id"] and meeting["date"] >= board.get("since", "")
               and (everything or meeting["document_read"] != stamp_of(meeting) or meeting["date"] >= recent)]
     wanted.sort(key=lambda meeting: (meeting["date"], meeting["meeting_id"]), reverse=True)  # the newest first: a room shows those
     log.info(f"Reading the pages of {len(wanted)} meetings")

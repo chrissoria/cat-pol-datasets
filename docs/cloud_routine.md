@@ -162,9 +162,16 @@ rebuilds every Capitol World room (`world/<place>/chamber.json.gz`) whose
 tables under `raw/<place>/` are newer than the room, and reports `RESULT:
 chamber-files repo=… stale=… rebuilt=… failed=…`. Until 2026-12-03 no step did
 this outside San Diego, and every other room stood at 2026-10-13/14 while its
-tables moved on; all 47 were rebuilt that day. Long Beach's council is not in
-the cities run: its Legistar record ends 2023-10-19 (re-read 2026-12-03, no
-meeting since), so the city's current record is elsewhere and needs a reader.
+tables moved on; all 47 were rebuilt that day.
+
+Long Beach left Legistar in October 2023 for PrimeGov. Its council is read by
+`build_primegov_board.py --body long-beach-council` (pages from 2023-10-20 on;
+the minutes are a flat run of tables, so `minutes_after` puts each motion under
+the item before it, and `stacked` reads its `Yes:` / count / names votes), with
+the Legistar record kept as its `earlier` record (`raw/long-beach/earlier/`).
+Members named by surname in PrimeGov take the name last used in Legistar.
+First published 2026-12-03: 67,459 votes, 2023-10-23 to 2026-11-19. Its host,
+`longbeach.primegov.com`, must be on the allowlist (as `tularecounty.primegov.com` is).
 
 **Cities** (`run_ca_cities.py`): `build_sd_council.py` (San Diego, meetings
 of the last 120 days, `sandiego.hylandcloud.com`), `build_legistar_council.py
