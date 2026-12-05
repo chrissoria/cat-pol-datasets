@@ -62,6 +62,8 @@ cat > "$PLIST_WEEKLY" <<EOF
         <string>${SCRIPT_DIR}/update_datasets.py</string>
         <string>--exclude</string>
         <string>ts</string>
+        <string>sdco</string>
+        <string>ber</string>
     </array>
     <key>WorkingDirectory</key>
     <string>${PROJECT_DIR}</string>
