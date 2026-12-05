@@ -85,14 +85,19 @@ Three scheduled jobs managed by `install_launchd.sh`:
 
 | Job | Schedule | Command |
 |---|---|---|
-| `com.catpol.dataset-updater` | Sundays 9:00 AM | `update_datasets.py --exclude ts` |
-| `com.catpol.truthsocial-updater` | Daily 9:00 AM | `update_datasets.py --city ts` |
-| `com.catpol.california-bills-updater` | Sundays 9:30 AM | `update_california_bills.py` (now a second copy of the cloud's daily step) |
+| `com.catpol.dataset-updater` | Sundays, plist 18:00 (fires ~15:00 PT) | `update_datasets.py --exclude ts` |
+| `com.catpol.truthsocial-updater` | Daily, plist 17:30 (fires ~14:30 PT) | `update_datasets.py --city ts` |
+| `com.catpol.california-bills-updater` | Sundays, plist 18:30 (fires ~15:30 PT) | `update_california_bills.py` (now a second copy of the cloud's daily step) |
 
 ```bash
 bash install_launchd.sh           # Install and load all three
 bash install_launchd.sh --remove  # Unload and delete plists
 ```
+
+On this Mac launchd fires 3 hours before the plist's hour in Pacific time (Hour 9 ran at 06:00 PT), so the
+plist hours are set to land after the cloud routines (last morning one 14:30 UTC), which share the Claude
+subscription's 5-hour limit with the labelling in these jobs. Moved 2026-12-05 after the 06:00 PT runs collided
+with them.
 
 Plists go to `~/Library/LaunchAgents/`. All paths are derived dynamically — re-run after moving the directory.
 

@@ -70,7 +70,7 @@ cat > "$PLIST_WEEKLY" <<EOF
         <key>Weekday</key>
         <integer>0</integer>
         <key>Hour</key>
-        <integer>9</integer>
+        <integer>18</integer>
         <key>Minute</key>
         <integer>0</integer>
     </dict>
@@ -111,9 +111,9 @@ cat > "$PLIST_DAILY_TS" <<EOF
     <key>StartCalendarInterval</key>
     <dict>
         <key>Hour</key>
-        <integer>9</integer>
+        <integer>17</integer>
         <key>Minute</key>
-        <integer>0</integer>
+        <integer>30</integer>
     </dict>
     <key>StandardOutPath</key>
     <string>${LOG_DIR}/launchd_truthsocial.log</string>
@@ -193,7 +193,7 @@ cat > "$PLIST_CA_BILLS" <<EOF
         <key>Weekday</key>
         <integer>0</integer>
         <key>Hour</key>
-        <integer>9</integer>
+        <integer>18</integer>
         <key>Minute</key>
         <integer>30</integer>
     </dict>
