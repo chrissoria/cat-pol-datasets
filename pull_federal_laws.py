@@ -76,7 +76,11 @@ def repair_subjects(df: pd.DataFrame, api_key: str, log, budget_s: float, cap: i
         except Exception as e:  # noqa: BLE001
             log.warning(f"[Federal] subjects for {row['law_number']} not fetched: {type(e).__name__}")
             continue
-        subjects = (data or {}).get("subjects", {})
+        if data is None:
+            # nothing came back (a failure, or no such bill): leave the row as it is, so it is asked again, rather
+            # than overwrite the marker with an empty value that would never be repaired
+            continue
+        subjects = data.get("subjects", {})
         subjects = subjects.get("legislativeSubjects", []) if isinstance(subjects, dict) else subjects
         df.at[idx, "subjects"] = "; ".join(s.get("name", "") for s in subjects if isinstance(s, dict) and s.get("name"))
         done += 1
