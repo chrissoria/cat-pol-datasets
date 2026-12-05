@@ -67,7 +67,7 @@ keeps in the same system. Votes are recorded from {first_vote} to {last_vote}.
 
 The five tables, and the columns listed first in each, are the same in every
 council and board dataset made this way, so two can be set one on the other:
-[san-diego-council](https://huggingface.co/datasets/chrissoria/san-diego-council)
+[ca-city-councils](https://huggingface.co/datasets/chrissoria/ca-city-councils)
 and
 [sd-county-ordinances](https://huggingface.co/datasets/chrissoria/sd-county-ordinances)
 are two. `matter_id` joins `items` to `agenda_items` and `votes`; `meeting_id`

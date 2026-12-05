@@ -149,7 +149,7 @@ of the last {recent_days} days again, so those fill in.
 
 The five tables, and the columns listed first in each, are the same in every
 council and board dataset made this way, so two can be set one on the other:
-[sacramento-county-board](https://huggingface.co/datasets/chrissoria/sacramento-county-board)
+[ca-county-boards](https://huggingface.co/datasets/chrissoria/ca-county-boards)
 and
 [sd-county-ordinances](https://huggingface.co/datasets/chrissoria/sd-county-ordinances)
 are two. `meeting_id` joins `meetings` to the rest; `item_id` joins a vote to

@@ -79,7 +79,7 @@ is that table continued, with the same ten columns first and more after them.
 
 Later that month the other five tables were given the shape every council and
 board dataset made this way has, so two can be set one on the other
-([san-diego-council](https://huggingface.co/datasets/chrissoria/san-diego-council)
+([ca-city-councils](https://huggingface.co/datasets/chrissoria/ca-city-councils)
 is another). The table `supervisors` became `members`, the column `supervisor`
 in `votes` became `member`, and in each of the five the shared columns now come
 first, with the County's own after them. Nothing was removed.

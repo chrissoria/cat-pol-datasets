@@ -168,7 +168,7 @@ agenda.groupby(agenda["date"].str[:4])[["vote_blocks", "blocks_read"]].sum()
 
 The five tables, and the columns listed first in each, are the same in every
 council and board dataset made this way, so two can be set one on the other:
-[san-diego-council](https://huggingface.co/datasets/chrissoria/san-diego-council)
+[ca-city-councils](https://huggingface.co/datasets/chrissoria/ca-city-councils)
 and
 [sd-county-ordinances](https://huggingface.co/datasets/chrissoria/sd-county-ordinances)
 are two. `meeting_id` joins `meetings` to the rest; `item_id` joins a vote to
