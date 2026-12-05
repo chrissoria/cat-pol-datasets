@@ -29,6 +29,7 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
         if fallback.exists():
             existing_df = pd.read_parquet(fallback)
         else:
+            log.error(f"[Federal] {FED_REPO} could not be read and there is no local fallback")
             return 1
     existing_ids = set(existing_df["package_id"].astype(str).tolist())
     since_str = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%dT00:00:00Z")
@@ -51,7 +52,8 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
             if not data.get("nextPage"):
                 break
             jittered_sleep(0.5)
-    except Exception:
+    except Exception as e:
+        log.error(f"[Federal] GovInfo listing failed at offset {offset}: {type(e).__name__}: {e}")
         return 1
     public_pkgs = [p for p in all_pkgs if p.get("docClass", "").upper() == "PUBLIC"]
     new_pkgs = [p for p in public_pkgs if p["packageId"] not in existing_ids]

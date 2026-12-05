@@ -85,7 +85,7 @@ Three scheduled jobs managed by `install_launchd.sh`:
 
 | Job | Schedule | Command |
 |---|---|---|
-| `com.catpol.dataset-updater` | Sundays, plist 18:00 (fires ~15:00 PT) | `update_datasets.py --exclude ts sdco ber` (San Diego County and Berkeley are the cloud's daily routines; one writer each) |
+| `com.catpol.dataset-updater` | Sundays, plist 18:00 (fires ~15:00 PT) | `update_datasets.py --exclude ts sdco ber bak` (San Diego County and Berkeley are the cloud's daily routines; one writer each. Bakersfield's only source, bakersfield.municipal.codes, answers with a bot check, which is not to be got around: its dataset stays as of 2026-10-13) |
 | `com.catpol.truthsocial-updater` | Daily, plist 17:30 (fires ~14:30 PT) | `update_datasets.py --city ts` |
 | `com.catpol.california-bills-updater` | Sundays, plist 18:30 (fires ~15:30 PT) | `update_california_bills.py` (now a second copy of the cloud's daily step) |
 

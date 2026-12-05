@@ -64,6 +64,7 @@ cat > "$PLIST_WEEKLY" <<EOF
         <string>ts</string>
         <string>sdco</string>
         <string>ber</string>
+        <string>bak</string>
     </array>
     <key>WorkingDirectory</key>
     <string>${PROJECT_DIR}</string>
