@@ -34,6 +34,29 @@ TS_TICKERS = {
 }
 
 
+def add_market_timing(df: pd.DataFrame) -> pd.DataFrame:
+    """time_eastern, during_market_hours and market_period for every post, by the rule the earlier pipeline used
+    (it was replaced in March 2026 and nothing wrote these columns after; found 2026-12-05 by the dataset audit):
+
+        during_market   Monday-Friday, 09:30-15:59 ET
+        before_market   Monday-Friday, 00:00-09:29 ET
+        after_market    Monday-Friday from 16:00 ET, and all of Saturday and Sunday
+
+    Exchange holidays and early closes are NOT taken into account, as before, so old and new rows agree. For the
+    actual session a post can move, use the stock project's events table (session, session_timing)."""
+    et = pd.to_datetime(df["datetime"], errors="coerce", utc=True).dt.tz_convert("America/New_York")
+    minutes = et.dt.hour * 60 + et.dt.minute
+    weekday = et.dt.weekday < 5
+    during = weekday & (minutes >= 9 * 60 + 30) & (minutes < 16 * 60)
+    before = weekday & (minutes < 9 * 60 + 30)
+    out = df.copy()
+    out["time_eastern"] = et.dt.strftime("%H:%M:%S").where(et.notna())
+    out["during_market_hours"] = during.where(et.notna())
+    out["market_period"] = pd.Series("after_market", index=df.index).where(~during, "during_market").where(
+        ~before, "before_market").where(et.notna())
+    return out
+
+
 def enrich_truthsocial_media(
     updated: pd.DataFrame,
     log: logging.Logger,
@@ -42,7 +65,7 @@ def enrich_truthsocial_media(
     tag: str = "[TruthSocial]",
 ) -> pd.DataFrame:
     """Add market, GDELT, and alt-text enrichments to a Truth Social dataset."""
-    updated = updated.copy()
+    updated = add_market_timing(updated)
 
     try:
         import numpy as np

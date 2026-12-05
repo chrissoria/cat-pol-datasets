@@ -19,6 +19,136 @@ CHECKPOINT_DIR = SCRIPT_DIR / "checkpoints"
 FED_REPO = "chrissoria/federal-public-laws"
 FED_CACHE = SCRIPT_DIR / ".fed_cache.parquet"
 GOVINFO_BASE = "https://api.govinfo.gov"
+MAX_NEW_PER_RUN = 60        # laws fetched with their text per run, newest first; the rest wait for the next run
+REQUEST_DEADLINE = 90       # seconds, wall clock, for one request: requests' timeout is per READ, so a server that
+                            # trickles bytes never trips it (2026-12-05: a dry run sat on one GovInfo call for 80 min)
+STEP_BUDGET = 15 * 60       # seconds for the whole step, so the weekly job never hangs on it
+
+
+class _Deadline(Exception):
+    pass
+
+
+ENRICH_PER_RUN = 40          # laws given their Congress.gov metadata per run (sponsor, policy area, subjects, ...)
+SUBJECTS_REPAIR_PER_RUN = 150   # laws whose subjects hold the old parser's key names, re-read per run
+SUBJECTS_BUG = "legislativeSubjects; policyArea"
+ENRICH_FIELDS = ["bill_type", "bill_number", "origin_chamber", "sponsor_name", "sponsor_party", "sponsor_state",
+                 "cosponsor_count", "policy_area", "introduced_date", "subjects"]
+
+
+def _within(deadline: float, fn, *args):
+    """fn(*args), abandoned with TimeoutError after `deadline` seconds of wall clock (SIGALRM; main thread)."""
+    import signal
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        return fn(*args)
+
+    def _alarm(signum, frame):
+        raise _Deadline()
+
+    previous = signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, deadline)
+    try:
+        return fn(*args)
+    except _Deadline:
+        raise TimeoutError(f"exceeded {deadline}s") from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def repair_subjects(df: pd.DataFrame, api_key: str, log, budget_s: float, cap: int = SUBJECTS_REPAIR_PER_RUN
+                    ) -> tuple[pd.DataFrame, int]:
+    """Re-read the subjects of laws whose `subjects` hold the old parser's key names: one Congress.gov call each,
+    newest first, a slice a run (5,739 rows on 2026-12-05; a full repair is ~6 hours at api.data.gov's hourly limit)."""
+    import time
+    from enrich_federal_dataset import CONGRESS_BASE, _api_get
+    df = df.copy()
+    todo = df[(df["subjects"].astype(str) == SUBJECTS_BUG) & df["bill_type"].astype(str).str.len().gt(0)
+              & df["bill_number"].astype(str).str.len().gt(0)].sort_values("date", ascending=False)
+    start, done = time.monotonic(), 0
+    for idx, row in todo.head(cap).iterrows():
+        if time.monotonic() - start > budget_s:
+            break
+        url = f"{CONGRESS_BASE}/bill/{row['congress']}/{str(row['bill_type']).lower()}/{row['bill_number']}/subjects"
+        try:
+            data = _within(60, _api_get, url, api_key)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"[Federal] subjects for {row['law_number']} not fetched: {type(e).__name__}")
+            continue
+        subjects = (data or {}).get("subjects", {})
+        subjects = subjects.get("legislativeSubjects", []) if isinstance(subjects, dict) else subjects
+        df.at[idx, "subjects"] = "; ".join(s.get("name", "") for s in subjects if isinstance(s, dict) and s.get("name"))
+        done += 1
+    left = int(len(todo)) - done
+    if done or left:
+        log.info(f"[Federal] subjects repaired: {done}, {left} still hold the old parser's key names")
+    return df, done
+
+
+def enrich_missing(df: pd.DataFrame, api_key: str, log, budget_s: float) -> tuple[pd.DataFrame, int]:
+    """Congress.gov metadata for laws that lack it (enrich_federal_dataset.py's lookups), newest first, a few a run.
+    The weekly pull adds laws from GovInfo only; without this, every law since early 2026 had no sponsor, policy area
+    or subjects (found 2026-12-05 by the dataset audit)."""
+    import time
+    from enrich_federal_dataset import fetch_bill_details, fetch_bill_for_law
+    df = df.copy()
+    for c in ENRICH_FIELDS:
+        if c not in df.columns:
+            df[c] = ""
+    blank = df["sponsor_name"].isna() | (df["sponsor_name"].astype(str).str.strip().isin(["", "nan", "None"]))
+    # Only the current Congress and the one before: older laws without a sponsor were looked up before and have no
+    # match (178 rows, Congresses 104-117), and asking for them every week would spend the run on nothing.
+    congress = pd.to_numeric(df["congress"], errors="coerce")
+    recent = congress >= congress.max() - 1
+    todo = df[blank & recent & df["law_number"].astype(str).str.match(r"Pub\.L\. \d+-\d+")].sort_values(
+        "date", ascending=False)
+    start, done = time.monotonic(), 0
+    for idx, row in todo.head(ENRICH_PER_RUN).iterrows():
+        if time.monotonic() - start > budget_s:
+            break
+        congress, law = re.match(r"Pub\.L\. (\d+)-(\d+)", row["law_number"]).groups()
+        try:
+            bill = _within(120, fetch_bill_for_law, int(congress), int(law), api_key)
+            if not bill:
+                continue
+            details = _within(90, fetch_bill_details, bill["bill_url"], api_key)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"[Federal] metadata for {row['law_number']} not fetched: {type(e).__name__}: {e}")
+            continue
+        for c in ENRICH_FIELDS:
+            v = {**bill, **details}.get(c, "")
+            df.at[idx, c] = v if c != "cosponsor_count" else (int(v) if str(v).isdigit() else v)
+        done += 1
+    left = int(len(todo)) - done
+    if done or left:
+        log.info(f"[Federal] Congress.gov metadata: {done} law(s) filled, {left} still without it")
+    return df, done
+
+
+def _get_bounded(url: str, params: dict, deadline: float = REQUEST_DEADLINE) -> requests.Response:
+    """GET that cannot outlast `deadline` seconds of wall clock. requests' timeout bounds each socket read, so a
+    server that trickles bytes never trips it; a SIGALRM interrupts the read itself (main thread, Unix: how the weekly
+    job runs). Raises TimeoutError past the deadline."""
+    import signal
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        return requests.get(url, params=params, timeout=(10, 30))
+
+    def _alarm(signum, frame):
+        raise _Deadline()
+
+    previous = signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, deadline)
+    try:
+        r = requests.get(url, params=params, timeout=(10, 30))
+        r.content            # read the whole body inside the deadline
+        return r
+    except _Deadline:
+        raise TimeoutError(f"{url} exceeded {deadline}s") from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
@@ -36,11 +166,18 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
     try:
         all_pkgs = []
         offset = 0
+        throttled = 0
         while True:
-            resp = requests.get(f"{GOVINFO_BASE}/collections/PLAW/{since_str}", params={"offset": offset, "pageSize": 100, "api_key": api_key}, headers={"User-Agent": "cat-pol-updater/1.0"}, timeout=60)
+            resp = _get_bounded(f"{GOVINFO_BASE}/collections/PLAW/{since_str}", {"offset": offset, "pageSize": 100, "api_key": api_key})
             if resp.status_code == 429:
+                # rate-limited: wait a little, a few times, then give up until the next run (2026-12-05: an unbounded
+                # retry here slept for over an hour)
+                throttled += 1
+                if throttled > 3:
+                    log.error(f"[Federal] GovInfo rate limit (HTTP 429) four times; leaving it for the next run")
+                    return 1
                 import time
-                time.sleep(60)
+                time.sleep(30 * throttled)
                 continue
             resp.raise_for_status()
             data = resp.json()
@@ -57,17 +194,24 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
         return 1
     public_pkgs = [p for p in all_pkgs if p.get("docClass", "").upper() == "PUBLIC"]
     new_pkgs = [p for p in public_pkgs if p["packageId"] not in existing_ids]
-    if not new_pkgs:
-        return 0
+    new_pkgs.sort(key=lambda p: p.get("dateIssued", ""), reverse=True)
+    if len(new_pkgs) > MAX_NEW_PER_RUN:
+        log.info(f"[Federal] {len(new_pkgs)} new laws; fetching the newest {MAX_NEW_PER_RUN} this run")
+        new_pkgs = new_pkgs[:MAX_NEW_PER_RUN]
+    import time
+    step_start = time.monotonic()
     new_rows = []
     for pkg in new_pkgs:
+        if time.monotonic() - step_start > STEP_BUDGET:
+            log.warning(f"[Federal] step budget of {STEP_BUDGET // 60} min used; {len(new_pkgs) - len(new_rows)} laws wait for the next run")
+            break
         pid = pkg["packageId"]
         match = re.match(r"PLAW-(\d+)publ(\d+)", pid)
         congress_num = match.group(1) if match else ""
         law_num = match.group(2) if match else ""
         short_title = pages = pdf_url = ""
         try:
-            sr = requests.get(f"{GOVINFO_BASE}/packages/{pid}/summary", params={"api_key": api_key}, timeout=60)
+            sr = _get_bounded(f"{GOVINFO_BASE}/packages/{pid}/summary", {"api_key": api_key})
             if sr.status_code == 200:
                 sd = sr.json()
                 st = sd.get("shortTitle", [])
@@ -80,7 +224,7 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
             pass
         text = ""
         try:
-            tr = requests.get(f"{GOVINFO_BASE}/packages/{pid}/htm", params={"api_key": api_key}, timeout=120)
+            tr = _get_bounded(f"{GOVINFO_BASE}/packages/{pid}/htm", {"api_key": api_key})
             if tr.status_code == 200:
                 soup = BeautifulSoup(tr.text, "html.parser")
                 for t in soup(["script", "style"]):
@@ -91,10 +235,12 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
             pass
         new_rows.append({"date": pkg.get("dateIssued", "")[:10], "congress": str(congress_num), "law_number": f"Pub.L. {congress_num}-{law_num}" if law_num else "", "package_id": pid, "doc_type": "public_law", "title": pkg.get("title", ""), "short_title": short_title, "pages": pages, "text": text, "url": f"https://www.govinfo.gov/app/details/{pid}", "pdf_url": pdf_url})
     new_df = pd.DataFrame(new_rows)
-    if dry_run:
-        return 0
-    updated = pd.concat([new_df, existing_df], ignore_index=True)
+    updated = pd.concat([new_df, existing_df], ignore_index=True) if len(new_df) else existing_df.copy()
     updated = updated.drop_duplicates(subset=["package_id"], keep="first")
     updated = updated.sort_values("date", ascending=False).reset_index(drop=True)
+    updated, enriched = enrich_missing(updated, api_key, log, budget_s=max(60.0, STEP_BUDGET - (time.monotonic() - step_start)))
+    updated, repaired = repair_subjects(updated, api_key, log, budget_s=max(60.0, STEP_BUDGET - (time.monotonic() - step_start)))
+    if dry_run or (new_df.empty and not enriched and not repaired):
+        return 0
     push_hf_dataset(updated, FED_REPO, FED_CACHE, log)
     return 0

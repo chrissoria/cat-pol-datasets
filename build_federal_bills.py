@@ -537,8 +537,21 @@ def select_bills_to_fetch(all_bills, existing, max_bills=None):
     def by_date(bill):
         return str(bill.get("updateDate", ""))
 
-    ordered = sorted(updated + new, key=by_date) + sorted(retry, key=by_date, reverse=True)
-    log.info(f"Incremental: {len(updated)} updated, {len(new)} new, {len(retry)} retries without text")
+    # Bills last fetched before sponsor_bioguide_id, recent_actions and location_* were added (October 2026) have a
+    # null recent_actions; every fetch since writes a JSON string there. They are fetched once more to fill those
+    # columns: after everything else and inside the same cap, so the backlog drains in the room a normal day leaves.
+    # (Found 2026-12-05 by the dataset audit: 77% of rows had no sponsor_bioguide_id.)
+    backfill = []
+    if "recent_actions" in existing.columns:
+        lacking = {(bt, str(n)) for bt, n, ra in zip(existing["bill_type"], existing["bill_number"],
+                                                     existing["recent_actions"]) if ra is None or ra != ra}
+        chosen = {(b.get("type", ""), str(b.get("number", ""))) for b in updated + new + retry}
+        backfill = [b for b in all_bills if (b.get("type", ""), str(b.get("number", ""))) in lacking - chosen]
+
+    ordered = (sorted(updated + new, key=by_date) + sorted(retry, key=by_date, reverse=True)
+               + sorted(backfill, key=by_date))
+    log.info(f"Incremental: {len(updated)} updated, {len(new)} new, {len(retry)} retries without text, "
+             f"{len(backfill)} to backfill (fetched before sponsor ids and actions were kept)")
     if max_bills and len(ordered) > max_bills:
         log.info(f"Capped at {max_bills} bills; {len(ordered) - max_bills} left for the next run")
         ordered = ordered[:max_bills]

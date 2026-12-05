@@ -165,6 +165,11 @@ def fetch_bill_details(bill_url: str, api_key: str) -> dict:
         subj_data = _api_get(subjects_url, api_key)
         if subj_data:
             subjects = subj_data.get("subjects", [])
+            if isinstance(subjects, dict):
+                # the API now nests them: {"legislativeSubjects": [{"name": ...}], "policyArea": {...}}. Iterating
+                # the dict wrote its KEYS, "legislativeSubjects; policyArea", into 5,739 of 5,742 rows (found
+                # 2026-12-05 by the dataset audit)
+                subjects = subjects.get("legislativeSubjects", [])
             subj_names = [
                 s.get("name", "") if isinstance(s, dict) else str(s)
                 for s in subjects
