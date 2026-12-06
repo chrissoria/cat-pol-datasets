@@ -85,9 +85,26 @@ _OPENING = re.compile(r"^This (?:bill|resolution|measure|joint resolution|concur
 _MARKUP = re.compile(r"#|\*\*|^\s*[-•*] |[\U0001F300-\U0001FAFF☀-➿]", re.M)
 
 
-def key_of(bill_type, bill_number):
-    """'HR9846': how a bill is named in the store and in the files for the routine."""
-    return f"{bill_type}{bill_number}"
+def key_of(congress, bill_type, bill_number):
+    """'119-HR9846': how a bill is named in the store and in the files for the routine. Numbers start again with each
+    Congress, so the key names it: without it the 120th Congress's H.R. 1 would be given the 119th's summary."""
+    return f"{int(congress)}-{str(bill_type).upper()}{bill_number}"
+
+
+_LEGACY_KEY = r"^[A-Za-z]+\d+$"  # 'HR9846': keys written before 2026-12-06 named no Congress
+
+
+def with_congress(store):
+    """`store` with every key naming its Congress. A key written before 2026-12-06 did not; it is given the Congress
+    sitting on the day its summary was written, the one whose bills were then being summarized (on 2026-12-06 all
+    10,954 such keys matched a bill of the 119th, and no other)."""
+    legacy = store["key"].astype(str).str.match(_LEGACY_KEY)
+    if not legacy.any():
+        return store
+    store = store.copy()
+    store.loc[legacy, "key"] = [f"{bills.congress_of(written)}-{key.upper()}"
+                                for key, written in zip(store.loc[legacy, "key"], store.loc[legacy, "written"])]
+    return store
 
 
 def text_of(value):
@@ -153,7 +170,7 @@ def needs_summary(df):
 
 
 def keys_of(df):
-    return [key_of(kind, number) for kind, number in zip(df["bill_type"], df["bill_number"])]
+    return [key_of(congress, kind, number) for congress, kind, number in zip(df["congress"], df["bill_type"], df["bill_number"])]
 
 
 def download():
@@ -173,7 +190,7 @@ def load_store():
     files = sorted(STORE.parent.glob(f"{STORE.stem}*.parquet"))
     if not files:
         return pd.DataFrame(columns=STORE_COLUMNS)
-    store = pd.concat([pd.read_parquet(path) for path in files], ignore_index=True)
+    store = with_congress(pd.concat([pd.read_parquet(path) for path in files], ignore_index=True))
     return store.sort_values("written").drop_duplicates(["key", "text_version"], keep="last").reset_index(drop=True)
 
 
@@ -187,7 +204,7 @@ def keep(rows, model, part=""):
     path = STORE.with_name(f"{STORE.stem}{'-' + part if part else ''}.parquet")
     written = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     fresh = pd.DataFrame([(key, version, summary, model, written) for key, version, summary in rows], columns=STORE_COLUMNS)
-    mine = pd.concat([pd.read_parquet(path), fresh], ignore_index=True) if path.exists() else fresh
+    mine = pd.concat([with_congress(pd.read_parquet(path)), fresh], ignore_index=True) if path.exists() else fresh
     path.parent.mkdir(parents=True, exist_ok=True)
     mine.drop_duplicates(["key", "text_version"], keep="last").to_parquet(path, index=False)
     return load_store()
@@ -267,7 +284,8 @@ def write_with_catllm(df, todo, model, source, api_key, workers, thinking_budget
 
 
 def export(df, todo, folder):
-    """The bills that need a summary, as files for a model to read: bills/<key>.txt and an index saying what is wanted."""
+    """The bills that need a summary, as files for a model to read: bills/<key>.txt (119-HR9846.txt) and an index saying
+    what is wanted."""
     folder = Path(folder)
     (folder / "bills").mkdir(parents=True, exist_ok=True)
     for old in (folder / "bills").glob("*.txt"):
