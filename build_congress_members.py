@@ -125,14 +125,13 @@ def fetch_legislators():
 
 def congress_start(congress):
     """The day a Congress began: March 4 until the 73rd, January 3 since the 74th (1935)."""
-    year = 1789 + 2 * (int(congress) - 1)
-    return f"{year}-01-03" if congress >= 74 else f"{year}-03-04"
+    return bills.congress_start(congress)
 
 
 def congress_of(day):
-    """The Congress sitting on a day: 119 for 2026-10-10."""
-    guess = (int(day[:4]) - 1789) // 2 + 1
-    return guess if day >= congress_start(guess) else guess - 1
+    """The Congress sitting on a day: 119 for 2026-10-10. The rule lives in build_federal_bills, which every builder
+    reads the sitting Congress from (2026-12-05)."""
+    return bills.congress_of(day)
 
 
 def days_between(start, end):

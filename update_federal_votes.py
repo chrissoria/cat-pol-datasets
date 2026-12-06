@@ -13,7 +13,8 @@ in order within a session:
     https://clerk.house.gov/evs/<year>/roll<NNN>.xml
     https://www.senate.gov/legislative/LIS/roll_call_votes/vote<congress><session>/vote_<congress>_<session>_<NNNNN>.xml
 Each run starts after the newest roll call already published for each chamber
-and session of the current Congress, reads files until three in a row are
+and session of the sitting Congress (and, for the first weeks of a Congress,
+the last session of the one before), reads files until three in a row are
 missing, and publishes. --full reads every roll call of the Congress again
 (the old bill-by-bill builder, build_federal_votes.py, skipped any bill it had
 already seen, so later votes on those bills were missed; a full read restores
@@ -31,7 +32,7 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import datetime
 
 import pandas as pd
 import requests
@@ -51,7 +52,29 @@ KEY = ["chamber", "congress", "session_year", "roll_call_number", "legislator_id
 
 
 def congress_of(year):
+    """The Congress a year's session belongs to: roll calls are numbered by session, in the year it began.
+
+    Not the Congress sitting on a day, which changes on January 3 (bills.congress_of). This function alone picked
+    the sitting Congress until 2026-12-05, so on 2027-01-01 and 02 a run would have read the 120th's files and
+    skipped the 119th's last ones (found by the dataset audit).
+    """
     return (year - 1789) // 2 + 1
+
+
+def years_to_read(today):
+    """The session years whose roll calls a run reads on `today` ('YYYY-MM-DD'): those of the sitting Congress and,
+    while bills.congresses_to_list still lists it, the last session of the one before (votes taken on January 1-3
+    are numbered in that session)."""
+    congresses = bills.congresses_to_list(today)
+    year = int(str(today)[:4])
+    return [y for y in (year - 1, year) if congress_of(y) in congresses]
+
+
+def session_years(votes):
+    """The session each published vote belongs to: its year, or the year before for a vote of the old Congress
+    taken on January 1 or 2 (2013's fiscal-cliff votes are roll calls of 2012)."""
+    year = votes["date_of_vote"].str[:4].astype(int)
+    return year.mask(pd.to_numeric(votes["congress"], errors="coerce") < year.map(congress_of), year - 1)
 
 
 def measure(label):
@@ -166,10 +189,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     old = published()
-    old["session_year"] = old["date_of_vote"].str[:4].astype(int)
-    today = date.today()
-    congress = congress_of(today.year)
-    years = [y for y in (today.year - 1, today.year) if congress_of(y) == congress]
+    old["session_year"] = session_years(old)
+    years = years_to_read(bills.today_in_washington())
 
     session = requests.Session()
     session.headers.update(HEADERS)

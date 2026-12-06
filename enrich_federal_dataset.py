@@ -120,65 +120,75 @@ def fetch_subjects(congress, bill_type, number, api_key: str) -> str | None:
     try:
         if int(congress) >= 108:
             s = bulk_subjects(congress, bill_type, number)
-            if s is not None:
+            # Both sources stop at 250 items, the policy area and 249 subjects (H.R. 1968 has 417; 59 public laws, the
+            # omnibus and appropriations acts, came back with exactly 249 on 2026-12-05): those are read page by page
+            if s is not None and len(s.split("; ")) < SUBJECTS_LIMIT - 1:
                 return s
     except (TypeError, ValueError):
         pass
-    data = _api_get(f"{CONGRESS_BASE}/bill/{congress}/{str(bill_type).lower()}/{number}/subjects"
-                    f"?limit={SUBJECTS_LIMIT}", api_key)
-    if data is None:
-        return None
-    subjects = data.get("subjects", [])
-    if isinstance(subjects, dict):
-        # the API nests them: {"legislativeSubjects": [{"name": ...}], "policyArea": {...}}. Iterating the dict wrote
-        # its KEYS, "legislativeSubjects; policyArea", into 5,739 of 5,742 rows (found 2026-12-05 by the dataset audit)
-        subjects = subjects.get("legislativeSubjects", [])
-    return "; ".join(s.get("name", "") if isinstance(s, dict) else str(s)
-                     for s in subjects if (s.get("name") if isinstance(s, dict) else s))
+    names, offset = [], 0
+    while True:
+        data = _api_get(f"{CONGRESS_BASE}/bill/{congress}/{str(bill_type).lower()}/{number}/subjects"
+                        f"?limit={SUBJECTS_LIMIT}&offset={offset}", api_key)
+        if data is None:
+            return None
+        subjects = data.get("subjects", [])
+        if isinstance(subjects, dict):
+            # the API nests them: {"legislativeSubjects": [{"name": ...}], "policyArea": {...}}. Iterating the dict
+            # wrote its KEYS, "legislativeSubjects; policyArea", into 5,739 of 5,742 rows (found 2026-12-05 by the
+            # dataset audit)
+            subjects = subjects.get("legislativeSubjects", [])
+        page = [s.get("name", "") if isinstance(s, dict) else str(s)
+                for s in subjects if (s.get("name") if isinstance(s, dict) else s)]
+        names += page
+        offset += SUBJECTS_LIMIT
+        if not page or offset >= int((data.get("pagination") or {}).get("count") or 0):
+            return "; ".join(names)
 
 
 # ---------------------------------------------------------------------------
 # Fetch bill metadata for a single law
 # ---------------------------------------------------------------------------
 
+def _is_public(law: dict, target: str) -> bool:
+    # Private and public laws share numbers (Private Law 111-1 and Public Law 111-1). Matching on the number alone
+    # gave 17 public laws a private bill's sponsor, policy area and subjects, the American Rescue Plan (117-2) and the
+    # Ledbetter Act (111-2) among them (found 2026-12-05 by the audit).
+    return law.get("number") == target and str(law.get("type", "")).lower().startswith("public")
+
+
+def _bill_fields(bill: dict) -> dict:
+    # /law/<c>/pub/<n> returns the bill with no "url" (the listing has one): build it, or fetch_bill_details gets ''
+    url = bill.get("url") or (f"{CONGRESS_BASE}/bill/{bill.get('congress')}/{str(bill.get('type', '')).lower()}/"
+                              f"{bill.get('number')}?format=json" if bill.get("type") and bill.get("number") else "")
+    return {
+        "bill_type": bill.get("type", ""),
+        "bill_number": bill.get("number", ""),
+        "bill_congress": bill.get("congress", ""),
+        "origin_chamber": bill.get("originChamber", ""),
+        "bill_url": url,
+    }
+
+
 def fetch_bill_for_law(congress: int, law_number: int, api_key: str) -> dict | None:
-    """Find the bill that became this public law via the /law endpoint."""
-    data = _api_get(f"{CONGRESS_BASE}/law/{congress}", api_key)
-    if not data:
-        return None
-
-    # Search through the law listing for our law number
+    """Find the bill that became this PUBLIC law: /law/<congress>/pub/<n> names it directly (one call); the listing of
+    the Congress's laws is the fallback, paged 250 at a time and matched on number AND type."""
     target = f"{congress}-{law_number}"
-    bills = data.get("bills", [])
+    data = _api_get(f"{CONGRESS_BASE}/law/{congress}/pub/{law_number}", api_key)
+    bill = (data or {}).get("bill") or {}
+    if any(_is_public(law, target) for law in bill.get("laws", [])):
+        return _bill_fields(bill)
 
-    for bill in bills:
-        for law in bill.get("laws", []):
-            if law.get("number") == target:
-                return {
-                    "bill_type": bill.get("type", ""),
-                    "bill_number": bill.get("number", ""),
-                    "bill_congress": bill.get("congress", ""),
-                    "origin_chamber": bill.get("originChamber", ""),
-                    "bill_url": bill.get("url", ""),
-                }
-
-    # Paginate if needed
-    while data.get("pagination", {}).get("next"):
-        _jittered_sleep(0.3)
-        data = _api_get(data["pagination"]["next"], api_key)
-        if not data:
-            break
+    data = _api_get(f"{CONGRESS_BASE}/law/{congress}?limit=250", api_key)
+    while data:
         for bill in data.get("bills", []):
-            for law in bill.get("laws", []):
-                if law.get("number") == target:
-                    return {
-                        "bill_type": bill.get("type", ""),
-                        "bill_number": bill.get("number", ""),
-                        "bill_congress": bill.get("congress", ""),
-                        "origin_chamber": bill.get("originChamber", ""),
-                        "bill_url": bill.get("url", ""),
-                    }
-
+            if any(_is_public(law, target) for law in bill.get("laws", [])):
+                return _bill_fields(bill)
+        nxt = data.get("pagination", {}).get("next")
+        if not nxt:
+            break
+        _jittered_sleep(0.3)
+        data = _api_get(nxt, api_key)
     return None
 
 

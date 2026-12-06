@@ -408,14 +408,18 @@ def add_texts(items, limit):
     return read, waiting - len(unread), pdf is not None
 
 
-def published(name):
-    """A table as last published, or None."""
-    try:
-        from huggingface_hub import hf_hub_download
-        found = pd.read_parquet(hf_hub_download(HF_REPO, f"data/{name}.parquet", repo_type="dataset", token=bills.HF_TOKEN))
-    except Exception:
+def published(name, file=None):
+    """A table as last published, or None if the dataset has no such file.
+
+    A download that fails raises, and the run with it (2026-12-05). It used to be None, like a table never published: in
+    the cloud, which has no local copy and where LEGACY_FILE is long gone, a failed read of `items` then meant no text
+    carried over and the 98% text guard skipped, so about 5,900 item texts would have been published as empty.
+    """
+    from lib.hf_utils import download_published
+    found = download_published(HF_REPO, file or f"data/{name}.parquet", token=bills.HF_TOKEN)
+    if found is None:
         return None
-    return found.rename(columns={"supervisor": "member"})  # as votes had it before the tables were given the one shape
+    return pd.read_parquet(found).rename(columns={"supervisor": "member"})  # as votes had it before the tables had the one shape
 
 
 def published_items(out_dir):
@@ -425,11 +429,7 @@ def published_items(out_dir):
         local = Path(out_dir) / "items.parquet"
         if local.exists():
             return pd.read_parquet(local)
-        try:
-            from huggingface_hub import hf_hub_download
-            found = pd.read_parquet(hf_hub_download(HF_REPO, LEGACY_FILE, repo_type="dataset", token=bills.HF_TOKEN))
-        except Exception:
-            return None
+        found = published("items", LEGACY_FILE)
     return found
 
 
@@ -468,6 +468,13 @@ def build(base, max_texts, out_dir):
         votes = pd.concat([before["votes"][~before["votes"]["meeting_id"].isin(read)], votes], ignore_index=True)
     agenda = agenda.sort_values(["date", "meeting_id", "sequence"]).reset_index(drop=True)
     votes = votes.sort_values(["date", "meeting_id", "item_id", "member"]).reset_index(drop=True)
+    # The agendas, votes and meetings are held to 98% of those published as the items and their texts are (added
+    # 2026-12-05: only the items were checked, and this dataset is published by this script alone, not publish_county).
+    held_meetings = published("meetings")
+    for name, table, had in (("agenda_items", agenda, before["agenda_items"]), ("votes", votes, before["votes"]),
+                             ("meetings", meetings, held_meetings)):
+        if had is not None and len(table) < len(had) * 0.98:
+            raise RuntimeError(f"only {len(table)} {name} where there were {len(had)}; not publishing")
     meetings["items"] = meetings["meeting_id"].map(agenda.groupby("meeting_id").size()).fillna(0).astype(int)
 
     previous = published_items(out_dir)

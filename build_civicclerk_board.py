@@ -168,7 +168,9 @@ def meetings_table(key, events):
             "packet_url": file_url(key, files, "agenda packet"),
             "agenda_read": False,
         })
-    return pd.DataFrame(rows, columns=MEETING_COLUMNS).sort_values(["date", "meeting_id"]).reset_index(drop=True)
+    # Once a meeting: the listing, read a page at a time, can give one twice (Mariposa's 353, found 2026-12-05).
+    out = pd.DataFrame(rows, columns=MEETING_COLUMNS).drop_duplicates("meeting_id", keep="last")
+    return out.sort_values(["date", "meeting_id"]).reset_index(drop=True)
 
 
 def lines_of(items, section=None, out=None):
@@ -273,10 +275,30 @@ def items_table(key, agenda):
     return out.sort_values(["date", "meeting_id", "matter_id"], ascending=[False, False, True]).reset_index(drop=True)
 
 
+# CivicClerk lists every body's meetings together, each under a category: the board's own, a commission's, or "General",
+# the system's catch-all, under which Alpine, Modoc, Plumas, Mariposa and Trinity file the board's special meetings and
+# budget hearings ("Board of Supervisors Special Meeting", "Special Meeting of the Board of Supervisors"). A "General"
+# meeting is the board's if its name says so and names no committee or commission (Tuolumne's "Board of Supervisors
+# Solid Waste Committee" is not the board).
+GENERAL = "General"
+BOARD_NAME = re.compile(r"board of supervisors", re.I)
+NOT_BOARD = re.compile(r"committee|commission", re.I)
+
+
+def boards_meetings(meetings, board):
+    """The ids of the meetings that are the board's own, of a meetings table (`body`, and `name` where it has one)."""
+    body = meetings["body"].fillna("").map(clean)
+    name = meetings["name"].fillna("") if "name" in meetings.columns else pd.Series("", index=meetings.index)
+    general = (body == GENERAL) & name.str.contains(BOARD_NAME) & ~name.str.contains(NOT_BOARD)
+    return set(meetings.loc[body.isin(board) | general, "meeting_id"].astype(str))
+
+
 def members_table(votes, meetings, board):
-    """Everyone seen voting at the board's own meetings on several days. The system keeps no terms and no districts."""
-    sat = set(meetings.loc[meetings["body"].isin(board), "meeting_id"])
-    days = votes[votes["meeting_id"].isin(sat)].groupby("member")["date"].nunique()
+    """Everyone seen voting at the board's own meetings on several days. The system keeps no terms and no districts.
+    Their first and last vote and their count are of the board's meetings only (until 2026-12-05 of every body's)."""
+    sat = boards_meetings(meetings, board)
+    votes = votes[votes["meeting_id"].astype(str).isin(sat)]
+    days = votes.groupby("member")["date"].nunique()
     cast = votes.groupby("member")["date"].agg(["min", "max", "size"])
     since = (datetime.now(timezone.utc) - timedelta(days=SERVING_DAYS)).strftime("%Y-%m-%d")
     rows = [{"name": name, "district": None, "role": "", "start": "", "end": "",
@@ -303,18 +325,24 @@ def build(key, base, everything, out_dir, every=400):
     if len(events) < 10:
         raise RuntimeError("the listing of meetings came back nearly empty")
     meetings = meetings_table(key, events)
+    # Every body's meetings are listed; only the board's agendas are read, and only its lines and votes kept. Until
+    # 2026-12-05 the votes of planning commissions, LAFCO, water and transport commissions were in the supervisors'
+    # votes (Alpine, Colusa, Modoc, Plumas, Butte, Mariposa), and their members among the voters.
+    own = boards_meetings(meetings, {clean(name) for name in board["board"]})
 
     agenda, votes = (council_tables.held(repo_of(key), out_dir, name, base) for name in ("agenda_items", "votes"))
-    before = 0 if votes is None else len(votes)
     if agenda is None or votes is None:
         agenda, votes = pd.DataFrame(columns=AGENDA_COLUMNS), pd.DataFrame(columns=VOTE_COLUMNS)
+    agenda = agenda[agenda["meeting_id"].astype(str).isin(own)].reset_index(drop=True)
+    votes = votes[votes["meeting_id"].astype(str).isin(own)].reset_index(drop=True)
+    before = len(votes)  # after the cut above, which is meant: what is held to 98% is the board's own
     # An agenda may be listed and hold nothing (a meeting brought over from an older system has only its packet), so
     # which were read is kept with the meetings, not told from which have lines.
     was = council_tables.held(repo_of(key), out_dir, "meetings", base)
     read_before = set(agenda["meeting_id"]) | (set(was.loc[was["agenda_read"], "meeting_id"])
                                               if was is not None and "agenda_read" in was.columns else set())
     recent = (datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)).strftime("%Y-%m-%d")
-    wanted = [event for event in events if event.get("agendaId")
+    wanted = [event for event in events if event.get("agendaId") and str(event["id"]) in own
               and (everything or str(event["id"]) not in read_before or day_of(event.get("startDateTime")) >= recent)]
     wanted.sort(key=lambda event: str(event.get("startDateTime")), reverse=True)  # the newest first: a room shows those
     log.info(f"Reading the agendas of {len(wanted)} meetings")

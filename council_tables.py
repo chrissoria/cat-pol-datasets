@@ -102,7 +102,11 @@ def part_of(repo):
 
 
 def published(repo, name):
-    """A table of a dataset as last published, or None. A county board's is the one its reader last wrote."""
+    """A table of a dataset as last published, or None if it has none. A county board's is the one its reader last wrote.
+
+    A download that fails raises (2026-12-05). It used to give None like a table never published, and a reader then
+    started from nothing: a whole read again, or a partial one published over the whole.
+    """
     import pandas as pd
     import build_federal_bills as bills
     county, city = board_of(repo), council_of(repo)
@@ -112,11 +116,9 @@ def published(repo, name):
         place, file = CITY_COUNCILS, f"raw/{build_ca_city_councils.slug_of(city)}/{name}.parquet"
     else:
         place, file = (COUNTY_BOARDS, f"raw/{county[:-len('-county')]}/{part}{name}.parquet") if county else (repo, f"data/{name}.parquet")
-    try:
-        from huggingface_hub import hf_hub_download
-        return pd.read_parquet(hf_hub_download(place, file, repo_type="dataset", token=bills.HF_TOKEN))
-    except Exception:
-        return None
+    from lib.hf_utils import download_published
+    found = download_published(place, file, token=bills.HF_TOKEN)
+    return pd.read_parquet(found) if found is not None else None
 
 
 def held(repo, out_dir, name, base):

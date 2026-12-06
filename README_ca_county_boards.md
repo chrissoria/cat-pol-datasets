@@ -81,7 +81,7 @@ knowing how each was read. One row a county says:
 |---|---|
 | `system` | The clerk entered each supervisor's vote in the county's meeting system, and it is read from there. Nothing is worked out. |
 | `minutes page` | Read from the words of minutes the county publishes as a web page ("AYES: ... NOES: ..."). |
-| `minutes text` | Read from the text of a PDF of the minutes. A vote block is read whole or not at all: where it could not be, the agenda line has `votes_read` false, a `problem`, and no rows in `votes`. No document is read by OCR. |
+| `minutes text` | Read from the text of a PDF of the minutes. A vote block is read whole or not at all: where it could not be, the agenda line has `votes_read` false and a `problem`, and that motion has no rows in `votes`. A line with several motions may still have the votes of those that were read. No document is read by OCR. |
 | `margin code` | Read from a row of digits printed in the margin of the minutes, by the key each set of minutes prints (a digit is a supervisor; a letter under it is a no, an abstention or an absence). |
 | `count` | Worked out. The minutes give a count, or say "Majority", and name only who was not an aye ("(4-1) (Olsen opposed)", "Approval: Majority NOES: Tryon"); the ayes are the rest of the board as the minutes have it that day. |
 | `unanimous` | Worked out. The minutes say "unan." and name nobody; an aye is given to each supervisor the minutes have on the board and in the room. Merced's "AYES: ALL" is of this kind. |
@@ -136,7 +136,11 @@ it, as a JSON list of names and addresses.
 `meeting_id`, `date`, `time`, `body`, `location`, `url`, `agenda_url`,
 `minutes_url`, `items`; then the meeting's `name`, and its `packet_url` and
 `video_url` where the county gives them. Committees and commissions are
-included for counties whose system holds them; `body` says which.
+listed for counties whose system holds them; `body` says which. In CivicClerk
+counties only the Board's own meetings have agenda lines and votes. In some
+Legistar counties (El Dorado, Humboldt, Tehama, Contra Costa and a few others)
+the votes at a commission's meetings are in `votes` too: join `meeting_id` to
+`meetings` and keep the Board's `body` to leave them out.
 
 ### agenda_items
 
@@ -165,7 +169,14 @@ seat or a vote the clerk left blank.
 ### members
 
 `name`, `district`, `role`, `start`, `end`, `serving`, `first_vote`,
-`last_vote`, `votes`. A person who left and came back has a row for each time.
+`last_vote`, `votes`. Where a county's system keeps terms of office (Legistar),
+a person has a row for each term the clerk recorded, and `start` and `end` are
+that record: often only the latest term, sometimes with a term missing between
+two, so many votes fall outside every recorded term. `first_vote`, `last_vote`
+and `votes` are counted from `votes`, each vote on one row (the latest of the
+person's terms begun by its date), so summing `votes` counts each vote once;
+to know when someone sat, use `first_vote` and `last_vote`. Where a system
+keeps no terms, a person has one row and `start` and `end` are empty.
 
 ## What to know
 
@@ -177,8 +188,14 @@ seat or a vote the clerk left blank.
 - **`result` is the clerk's mark where the system has one, and empty where
   it has none.** It is never worked out from a count of names: what number
   carries a motion depends on the motion.
-- **`passed_date` is empty** except for San Diego County. A motion that
+- **`passed_date` is the clerk's date where a Legistar county's clerk entered
+  one**, and empty everywhere else; it is never worked out. A motion that
   carried may have been one to deny an item or put it off.
+- **`result` is `Pass`, `Fail`, empty, or a county's own word** where its
+  system has a third (San Francisco's and Santa Barbara's `Neither`).
+- **An item's `date`** is the day it was filed where the system gives one, and
+  otherwise its agenda date (or the day it was last acted on): Santa Barbara's
+  system gives no filing day for most items of 2010 to 2019.
 - **A vote is here only where the record names who voted.** A line that says
   "unanimous" and names nobody has an `action` and no rows in `votes`. The
   exceptions are a few counties whose minutes never list the ayes and do

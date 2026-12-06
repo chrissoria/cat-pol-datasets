@@ -117,6 +117,9 @@ DOC_TYPES = {
     "ACR": "assembly_concurrent_resolution", "SCR": "senate_concurrent_resolution",
     "AJR": "assembly_joint_resolution", "SJR": "senate_joint_resolution",
     "HR": "house_resolution", "SR": "senate_resolution",
+    # A plan the Governor sends both houses, which takes effect unless one rejects it (Gov. Code 12080).
+    # Published as doc_type "other" until 2026-12-05.
+    "GRP": "governors_reorganization_plan",
 }
 ASSEMBLY_TYPES = {"AB", "ACA", "ACR", "AJR", "HR"}  # a House Resolution is the Assembly's
 SENATE_TYPES = {"SB", "SCA", "SCR", "SJR", "SR"}
@@ -427,10 +430,18 @@ _COMMITTEE_CODE = re.compile(r"^C[SX]\d+$")
 
 
 def full_name(listed, suffix=None):
-    """'Ward, Christopher M.' the way it is said: 'Christopher M. Ward'."""
-    last, _, first = str(listed or "").partition(",")
-    name = f"{first.strip()} {last.strip()}".strip()
-    return f"{name} {suffix}" if suffix else name
+    """'Ward, Christopher M.' the way it is said: 'Christopher M. Ward'.
+
+    A suffix can stand between two commas ('Solache, Jr., José Luis'), after the surname ('Wesson Jr., Herb J.')
+    or only in its own column; it is said once, at the end. (Found 2026-12-05: the first form came out as
+    'Jr., José Luis Solache Jr.' and 'M.D., Akilah Weber Pierson', and the second as 'Herb J. Wesson Jr. Jr.')
+    """
+    parts = [part.strip() for part in str(listed or "").split(",")]
+    first = parts[-1] if len(parts) > 1 else ""
+    words = [first, parts[0], *parts[1:-1]]
+    if suffix and suffix not in " ".join(words).split():
+        words.append(suffix)
+    return " ".join(word for word in words if word)
 
 
 def legislators_table(raw, session):
@@ -484,14 +495,49 @@ def actions_table(raw, session, committee_names):
         "status_after": raw["end_status"].fillna(""),
     })
     out = out[out["bill_id"].notna()]
-    return out.sort_values(["bill_id", "date", "seq"]).reset_index(drop=True)
+    # Found 2026-12-05: the history repeats some entries word for word (116 rows over 2007-2026), and many entries
+    # share a day and a sequence number (17.5% of 2025-2026's rows), so which became a bill's last action
+    # depended on the file's order. Repeats go; ties are broken by the history's own row number, which runs in
+    # the order things happened from 2007-2008 on and backwards within a day before (those files have no
+    # sequence numbers and list each history newest first).
+    out = out.drop_duplicates()
+    order = pd.to_numeric(raw["bill_history_id"], errors="coerce").reindex(out.index)
+    newest_first = raw["action_sequence"].isna().all()
+    out = out.assign(_order=-order if newest_first else order)
+    return out.sort_values(["bill_id", "date", "seq", "_order"], kind="stable").drop(columns="_order") \
+        .reset_index(drop=True)
 
 
 def vote_ids(frame):
-    """One name for a roll call, the same in both vote tables."""
+    """One name for a roll call: bill, place, day, the day's sequence number and the motion."""
     text = frame.astype(str)  # as text whatever the frame holds, so that a session with no roll calls still adds up
     return (text["bill_id"] + "." + text["location_code"] + "." + text["vote_date_time"].str[:10].str.replace("-", "")
             + "." + text["vote_date_seq"] + "." + text["motion_id"])
+
+
+def within_session(frame, session_year):
+    """The roll calls dated before the session's last year was out.
+
+    Found 2026-12-05: the files for 1999-2000 to 2005-2006 each carry the same 29 roll calls of April 9, 2007,
+    under their own bills of the same numbers; they are 2007-2008's, which has them too.
+    """
+    ends = f"{int(str(session_year)[4:]) + 1}-01-01"
+    return frame[frame["vote_date_time"].fillna("").str[:10] < ends]
+
+
+def linked(ids, listed):
+    """Each member's roll call named as `votes` names it.
+
+    Found 2026-12-05: the two vote tables can give one roll call different motion numbers (12% of 2005-2006's
+    member rows pointed at no roll call). A member's row that does not match a roll call exactly takes the one
+    with its bill, place, day and sequence number, where there is only one.
+    """
+    listed = pd.Series(list(listed), dtype=object)
+    stems = listed.str.rsplit(".", n=1).str[0]
+    single = ~stems.duplicated(keep=False)
+    by_stem = dict(zip(stems[single], listed[single]))
+    found = ids.str.rsplit(".", n=1).str[0].map(by_stem)
+    return ids.where(ids.isin(set(listed)), found).fillna(ids)
 
 
 def votes_table(raw, motions, session, committee_names):
@@ -511,11 +557,13 @@ def votes_table(raw, motions, session, committee_names):
         "not_voting": pd.to_numeric(raw["abstain"], errors="coerce").fillna(0).astype(int),
         "result": raw["vote_result"].fillna("").str.strip("()"),
         "file_item": raw["file_item_num"].fillna(""),
+        "tally_from": "roll_call",
     })
     return out.drop_duplicates("vote_id").sort_values(["date_time", "bill_id"]).reset_index(drop=True)
 
 
-def member_votes_table(raw, session, legislators):
+def member_votes_table(raw, session, legislators, votes=None):
+    """One row per legislator and roll call, each pointing at its row of `votes` where there is one."""
     by_name = {(chamber, name): key for chamber, name, key in
                zip(legislators["chamber"], legislators["author_name"], legislators["legislator_id"])}
     chamber = raw["location_code"].map(chamber_of_location)
@@ -525,16 +573,45 @@ def member_votes_table(raw, session, legislators):
             return by_name.get(("Assembly", name)) or by_name.get(("Senate", name)) or ""
         return by_name.get((house, name), "")
 
+    own = vote_ids(raw)
     out = pd.DataFrame({
-        "vote_id": vote_ids(raw),
+        "vote_id": own if votes is None else linked(own, votes["vote_id"]),
         "bill_id": raw["bill_id"],
         "session": session,
         "date": raw["vote_date_time"].map(day_of),
         "legislator": raw["legislator_name"].fillna(""),
         "legislator_id": [who(house, name) for house, name in zip(chamber, raw["legislator_name"])],
-        "vote": raw["vote_code"].fillna(""),
+        # 2003-2004 and 2005-2006 also write a no as NO (found 2026-12-05); AYE, NOE and ABS everywhere else.
+        "vote": raw["vote_code"].fillna("").replace({"NO": "NOE"}),
     })
-    return out.drop_duplicates(["vote_id", "legislator"]).sort_values(["date", "vote_id"]).reset_index(drop=True)
+    # Where a member is listed twice for one roll call, the row naming it exactly wins, then the newer entry.
+    out = out.assign(_exact=(out["vote_id"] == own).to_numpy(), _entered=raw["trans_update"].fillna("").to_numpy())
+    out = out.sort_values(["_exact", "_entered"], kind="stable").drop_duplicates(["vote_id", "legislator"], keep="last")
+    return out.drop(columns=["_exact", "_entered"]).sort_values(["date", "vote_id"]).reset_index(drop=True)
+
+
+def unlisted_roll_calls(raw, member_votes, votes, motions, session, committee_names):
+    """Rows for `votes` for the roll calls that members' votes point at and the Legislature's roll-call table leaves out.
+
+    Found 2026-12-05: the files for 1999-2000 to 2005-2006 hold members' votes for about 2,000 roll calls (votes
+    taken again under a call, reconsiderations) that their roll-call table does not list. The tally is counted
+    from the members' rows, and `tally_from` says so; the result is not known and stays empty.
+    """
+    missing = set(member_votes["vote_id"]) - set(votes["vote_id"])
+    own = vote_ids(raw)
+    keep = own.isin(missing)
+    if not keep.any():  # first: an empty frame given a column would take the column's rows
+        return votes.iloc[:0]
+    first = raw[keep].assign(_id=own[keep]).sort_values("vote_date_time").drop_duplicates("_id")
+    cast = member_votes[member_votes["vote_id"].isin(missing)]
+    count = cast.groupby("vote_id")["vote"].value_counts().unstack(fill_value=0)
+
+    def tally(code):
+        return first["_id"].map(count[code] if code in count else {}).fillna(0).astype(int)
+
+    out = votes_table(first.assign(ayes=tally("AYE"), noes=tally("NOE"), abstain=tally("ABS"), vote_result=None,
+                                   file_item_num=None), motions, session, committee_names)
+    return out.assign(tally_from="member_votes")
 
 
 def hearings_table(raw, session, committee_names):
@@ -655,15 +732,58 @@ def settle_statuses(table_, actions):
     words = actions["action"].str
     vetoed = set(actions.loc[words.contains("Vetoed by Governor", case=False), "bill_id"])
     adopted = set(actions.loc[words.contains(r"\badopted\b", case=False), "bill_id"])
+    took_effect = set(actions.loc[words.contains(_TOOK_EFFECT, case=False), "bill_id"])
 
     def status(bill_id, kind, chapter):
         if chapter:
             return "Chaptered"
         if bill_id in vetoed:
             return "Vetoed"
+        if kind == "GRP" and bill_id in took_effect:
+            return "Passed"  # a reorganization plan that took effect (found 2026-12-05 as "Died")
         return "Passed" if kind in ("HR", "SR") and bill_id in adopted else "Died"
 
     table_["status"] = [status(*row) for row in zip(table_["bill_id"], table_["measure_type"], table_["chapter"])]
+    return table_
+
+
+# The words the history uses when a reorganization plan takes effect; "Passed" is the Legislature's own status then.
+_TOOK_EFFECT = r"\bplan takes effect\b"
+_VETOED = r"\bvetoed by (?:the )?governor\b"
+
+
+def fill_statuses(table_, actions):
+    """A status for the measures the export gives none (found 2026-12-05: ten bills in four sessions, among them
+    2023-2024's budget bills AB-182 to AB-185, and every reorganization plan since 2011).
+
+    A plan that took effect has Passed, as the Legislature records it when it does give one; anything else
+    takes the last status its history gives. A measure with no history keeps none.
+    """
+    empty = table_["status"] == ""
+    if not empty.any():
+        return table_
+    took_effect = set(actions.loc[actions["action"].str.contains(_TOOK_EFFECT, case=False), "bill_id"])
+    known = actions[actions["status_after"] != ""].groupby("bill_id")["status_after"].last()  # actions are in order
+    table_.loc[empty, "status"] = ["Passed" if kind == "GRP" and bill_id in took_effect else known.get(bill_id, "")
+                                   for bill_id, kind in zip(table_.loc[empty, "bill_id"], table_.loc[empty, "measure_type"])]
+    return table_
+
+
+def mark_vetoes(table_, actions):
+    """Vetoed for every bill the Governor vetoed, and the day he did where the export gives none.
+
+    Found 2026-12-05: after a veto the Legislature's status moves on to the motion to override it, so hundreds of
+    vetoed bills of 2007-2026 were published as In Floor Process, In Desk Process or Died; and the files before
+    2011-2012 have no veto messages, so 1999-2010's vetoed bills had no veto_date. A bill with a chapter
+    keeps Chaptered (the date and message a chaptered bill can carry are of an item veto or a signing).
+    """
+    said = actions[actions["action"].str.contains(_VETOED, case=False)].groupby("bill_id")["date"].first()
+    marked = actions[actions["status_after"] == "Vetoed"].groupby("bill_id")["date"].first()
+    when = pd.concat([said, marked[~marked.index.isin(said.index)]])
+    vetoed = table_["bill_id"].isin(set(when.index)) & (table_["chapter"] == "")
+    table_.loc[vetoed, "status"] = "Vetoed"
+    undated = vetoed & (table_["veto_date"].fillna("") == "")
+    table_.loc[undated, "veto_date"] = table_.loc[undated, "bill_id"].map(when)
     return table_
 
 
@@ -755,7 +875,7 @@ def build(export, out_dir):
     """Every table for the session the export holds."""
     raw = {name: table(export, name) for name in COLUMNS}
     measures = raw["BILL_TBL"]
-    measures = measures[(measures["active_flg"] == "Y") & measures["measure_type"].isin(list(DOC_TYPES) + ["GRP"])]
+    measures = measures[(measures["active_flg"] == "Y") & measures["measure_type"].isin(list(DOC_TYPES))]
     if measures.empty:
         # From the end of a session (November 30 of an even year) the nightly file is the next
         # session's, which has no bills until the Legislature convenes (the first Monday of
@@ -782,8 +902,15 @@ def build(export, out_dir):
     tables = {"legislators": legislators_table(seats, session), "committees": committees_table(places, session)}
     committee_names = dict(zip(tables["committees"]["committee_code"], tables["committees"]["name"]))
     tables["actions"] = actions_table(ours(raw["BILL_HISTORY_TBL"]), session, committee_names)
-    tables["votes"] = votes_table(ours(raw["BILL_SUMMARY_VOTE_TBL"]), raw["BILL_MOTION_TBL"], session, committee_names)
-    tables["member_votes"] = member_votes_table(ours(raw["BILL_DETAIL_VOTE_TBL"]), session, tables["legislators"])
+    roll_calls = within_session(ours(raw["BILL_SUMMARY_VOTE_TBL"]), session_year)
+    cast = within_session(ours(raw["BILL_DETAIL_VOTE_TBL"]), session_year)
+    votes = votes_table(roll_calls, raw["BILL_MOTION_TBL"], session, committee_names)
+    tables["member_votes"] = member_votes_table(cast, session, tables["legislators"], votes)
+    unlisted = unlisted_roll_calls(cast, tables["member_votes"], votes, raw["BILL_MOTION_TBL"], session, committee_names)
+    if len(unlisted):
+        log.info(f"{len(unlisted)} roll calls have members' votes and no line in the roll-call table; tallied from those")
+        votes = pd.concat([votes, unlisted], ignore_index=True).sort_values(["date_time", "bill_id"]).reset_index(drop=True)
+    tables["votes"] = votes
     tables["hearings"] = hearings_table(ours(raw["COMMITTEE_HEARING_TBL"]), session, committee_names)
 
     previous = published("bills", session, out_dir)
@@ -791,8 +918,9 @@ def build(export, out_dir):
                         committee_names, session)
     if (found["status"] == "").all():
         found = settle_statuses(found, tables["actions"])
+    found = fill_statuses(found, tables["actions"])
     found, fetched = add_texts(found, measures, versions, export, previous)
-    tables["bills"] = add_vetoes(found, ours(raw["VETO_MESSAGE_TBL"]), export, previous)
+    tables["bills"] = mark_vetoes(add_vetoes(found, ours(raw["VETO_MESSAGE_TBL"]), export, previous), tables["actions"])
 
     with_text = int((tables["bills"]["text"].str.len() > 0).sum())
     if previous is not None:
@@ -812,6 +940,19 @@ def write_tables(tables, session, out_dir):
         tables[name].to_parquet(path, index=False)
 
 
+def published_through(session, revision):
+    """The newest action in the published bills table of a session, at one revision of the dataset; "" if none."""
+    from huggingface_hub import hf_hub_download
+    try:
+        path = hf_hub_download(HF_REPO, f"data/bills/{session}.parquet", repo_type="dataset", revision=revision,
+                               token=bills.HF_TOKEN)
+    except Exception as e:
+        if "404" not in str(e) and "EntryNotFound" not in type(e).__name__:
+            log.warning(f"Published bills table for {session} not read, so not compared: {e}")
+        return ""
+    return str(pd.read_parquet(path, columns=["last_action_date"])["last_action_date"].max() or "")
+
+
 def upload(session, out_dir, with_card):
     problem = bills.hf_write_problem(HF_REPO)
     if problem:
@@ -819,16 +960,34 @@ def upload(session, out_dir, with_card):
         return False
     from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
     api = HfApi(token=bills.HF_TOKEN)
+    # Two schedules write this dataset (the cloud's daily run and a Sunday job on the Mac), and on 2026-11-09 the Mac
+    # published a build 28 hours old over a newer one (found 2026-12-05). A build whose newest action is older than
+    # the published table's is from an older export and is not published; and the commit names the revision it
+    # was checked against, so a write by the other schedule in between makes it fail rather than overwrite.
+    head = api.repo_info(HF_REPO, repo_type="dataset").sha
+    newest = str(pd.read_parquet(Path(out_dir) / "bills" / f"{session}.parquet",
+                                 columns=["last_action_date"])["last_action_date"].max() or "")
+    there = published_through(session, head)
+    if there > newest:
+        log.error(f"California tables not uploaded: the published {session} table runs to {there} and this build "
+                  f"only to {newest}; it was read from an older export")
+        return False
     operations = [CommitOperationAdd(path_in_repo=f"data/{name}/{session}.parquet",
                                      path_or_fileobj=str(Path(out_dir) / name / f"{session}.parquet")) for name in TABLES]
-    listed = set(api.list_repo_files(HF_REPO, repo_type="dataset"))
+    listed = set(api.list_repo_files(HF_REPO, repo_type="dataset", revision=head))
     first = LEGACY_FILE in listed
     if first:  # the old single table gives way to the new ones, and the card has to say where they are
         operations.append(CommitOperationDelete(path_in_repo=LEGACY_FILE))
     if (with_card or first or "README.md" not in listed) and CARD_FILE.exists():
         operations.append(CommitOperationAdd(path_in_repo="README.md", path_or_fileobj=str(CARD_FILE)))
-    api.create_commit(repo_id=HF_REPO, repo_type="dataset", operations=operations,
-                      commit_message=f"Update California tables, session {session} ({today()})")
+    try:
+        api.create_commit(repo_id=HF_REPO, repo_type="dataset", operations=operations, parent_commit=head,
+                          commit_message=f"Update California tables, session {session} ({today()})")
+    except Exception as e:
+        if "412" not in str(e):
+            raise
+        log.error(f"California tables not uploaded: the dataset changed while this build was being published ({e})")
+        return False
     log.info(f"Uploaded {len(operations)} files to {HF_REPO}")
     return True
 

@@ -34,6 +34,17 @@ SUBJECTS_REPAIR_PER_RUN = 150   # laws whose subjects hold the old parser's key 
 SUBJECTS_BUG = "legislativeSubjects; policyArea"
 ENRICH_FIELDS = ["bill_type", "bill_number", "origin_chamber", "sponsor_name", "sponsor_party", "sponsor_state",
                  "cosponsor_count", "policy_area", "introduced_date", "subjects"]
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
+                                        "dec"], 1)}
+_ENACTED = re.compile(r"<<NOTE:\s*([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2}),\s+(\d{4})")
+
+
+def enacted_date(text: str) -> str | None:
+    """The enactment date a public law prints in its header ('<<NOTE: Feb. 6, 2026 - [S. 3424]>>'), as YYYY-MM-DD."""
+    m = _ENACTED.search(str(text or "")[:4000])
+    if not m or m.group(1).lower() not in _MONTHS:
+        return None
+    return f"{m.group(3)}-{_MONTHS[m.group(1).lower()]:02d}-{int(m.group(2)):02d}"
 
 
 def _within(deadline: float, fn, *args):
@@ -100,8 +111,9 @@ def enrich_missing(df: pd.DataFrame, api_key: str, log, budget_s: float) -> tupl
         if c not in df.columns:
             df[c] = ""
     blank = df["sponsor_name"].isna() | (df["sponsor_name"].astype(str).str.strip().isin(["", "nan", "None"]))
-    # Only the current Congress and the one before: older laws without a sponsor were looked up before and have no
-    # match (178 rows, Congresses 104-117), and asking for them every week would spend the run on nothing.
+    # Only the current Congress and the one before. Older laws without a sponsor were not "unmatched": the old lookup
+    # gave up on any failed page of the 20-item law listing. With the direct /law/<c>/pub/<n> lookup they were filled
+    # once on 2026-12-05; asking for the rest every week would spend the run on nothing.
     congress = pd.to_numeric(df["congress"], errors="coerce")
     recent = congress >= congress.max() - 1
     todo = df[blank & recent & df["law_number"].astype(str).str.match(r"Pub\.L\. \d+-\d+")].sort_values(
@@ -236,7 +248,10 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
             jittered_sleep(1.0)
         except Exception:
             pass
-        new_rows.append({"date": pkg.get("dateIssued", "")[:10], "congress": str(congress_num), "law_number": f"Pub.L. {congress_num}-{law_num}" if law_num else "", "package_id": pid, "doc_type": "public_law", "title": pkg.get("title", ""), "short_title": short_title, "pages": pages, "text": text, "url": f"https://www.govinfo.gov/app/details/{pid}", "pdf_url": pdf_url})
+        # The enactment date printed in the law over GovInfo's dateIssued, which was wrong for five laws (119-76 a year
+        # early); law numbers unpadded ('106-032' missed every join). Both found 2026-12-05 by the audit.
+        law_num = law_num.lstrip("0") or law_num
+        new_rows.append({"date": enacted_date(text) or pkg.get("dateIssued", "")[:10], "congress": str(congress_num), "law_number": f"Pub.L. {congress_num}-{law_num}" if law_num else "", "package_id": pid, "doc_type": "public_law", "title": pkg.get("title", ""), "short_title": short_title, "pages": pages, "text": text, "url": f"https://www.govinfo.gov/app/details/{pid}", "pdf_url": pdf_url})
     new_df = pd.DataFrame(new_rows)
     updated = pd.concat([new_df, existing_df], ignore_index=True) if len(new_df) else existing_df.copy()
     updated = updated.drop_duplicates(subset=["package_id"], keep="first")

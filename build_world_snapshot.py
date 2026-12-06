@@ -70,6 +70,7 @@ STATUS_FALLBACK = {
     "Passed Both Chambers": ("president", ""),
     "Sent to President": ("president", ""),
     "Signed into Law": ("law", ""),
+    "Became Private Law": ("law", ""),
     "Vetoed": ("vetoed", ""),
 }
 SPONSOR = re.compile(r"^(?:Rep\.|Sen\.|Del\.|Resident Commissioner|Rescom\.)?\s*(.+?)\s*\[([A-Z]+)-([A-Z]{2})(?:-(\d+|At Large))?\]\s*$")
@@ -352,7 +353,7 @@ STAGES = ("in_committee", "out_of_committee", "failed_floor_vote", "passed_one_c
 
 def stage_of(status, last_action, kind=""):
     """Index into STAGES. `kind` is the stricter location reading, where a bill has one."""
-    if status == "Signed into Law" or kind == "law":
+    if status in ("Signed into Law", "Became Private Law") or kind == "law":
         return 5
     if status in ("Sent to President", "Vetoed", "Passed Both Chambers") or kind in ("president", "vetoed"):
         return 4
@@ -420,14 +421,16 @@ def fate_of(status, last_action, kind, last_date, final, silent_before):
     return "s" if last_date and last_date < silent_before else "."
 
 
-def read_pending(pending_file, known_ids):
-    """Bills the dataset leaves out because their text is not published yet."""
+def read_pending(pending_file, known_ids, congress=None):
+    """Bills the dataset leaves out because their text is not published yet (of `congress` only, if given)."""
     try:
         if not pending_file or not Path(pending_file).exists():
             return pd.DataFrame()
         pending = pd.read_parquet(pending_file)
         if pending.empty:
             return pending
+        if congress is not None:
+            pending = pending[pending["congress"].astype(str) == str(congress)].copy()
         pending["id"] = [f"{c}-{str(t).lower()}-{n}" for c, t, n in
                          zip(pending["congress"], pending["bill_type"], pending["bill_number"])]
         return pending[~pending["id"].isin(known_ids)].drop_duplicates("id").reset_index(drop=True)
@@ -445,7 +448,6 @@ def build(cache_file, roster=None, committees=None, roles=None, pending_file=Non
     ones, and `final` says the Congress has ended, so every bill that did not
     succeed is dead.
     """
-    congress = int(congress or bills.CONGRESS)
     wanted = [
         "bill_type", "bill_number", "congress", "title", "status", "last_action_text", "date_last_action",
         "date_introduced", "sponsor_full_name", "sponsor_party", "sponsor_state", "num_cosponsors",
@@ -455,6 +457,17 @@ def build(cache_file, roster=None, committees=None, roles=None, pending_file=Non
     import pyarrow.parquet as pq
     available = set(pq.ParquetFile(cache_file).schema.names)
     df = pd.read_parquet(cache_file, columns=[c for c in wanted if c in available])
+    # From 2027 the table holds more than one Congress; the map shows one (found 2026-12-05 by the dataset audit).
+    present = sorted({int(c) for c in df["congress"].astype(str) if c.isdigit()})
+    if congress is None:
+        congress = int(bills.CONGRESS)
+        if present and congress not in present:
+            # A new Congress before its first bills are listed: the map stays on the newest one with bills.
+            congress = max([c for c in present if c < congress] or present)
+            log.info(f"No bills of the {bills.ordinal(bills.CONGRESS)} Congress yet; the map shows the "
+                     f"{bills.ordinal(congress)}")
+    congress = int(congress)
+    df = df[df["congress"].astype(str) == str(congress)]
     df = df.sort_values(["date_last_action", "bill_type", "bill_number"], ascending=[False, True, True]).reset_index(drop=True)
 
     roster = fetch_roster(congress) if roster is None else roster
@@ -553,7 +566,7 @@ def build(cache_file, roster=None, committees=None, roles=None, pending_file=Non
     }
 
     # The search index covers every bill, including the ones too new to have text.
-    pending = read_pending(pending_file, set(df["id"]))
+    pending = read_pending(pending_file, set(df["id"]), congress)
     if len(pending):
         bioguide = pending["sponsor_bioguide_id"] if "sponsor_bioguide_id" in pending else pd.Series("", index=pending.index)
         pending["sponsor_id"] = [s if s in known else "" for s in bioguide.fillna("")]

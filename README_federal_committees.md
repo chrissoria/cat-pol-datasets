@@ -2,7 +2,7 @@
 license: cc0-1.0
 language:
 - en
-pretty_name: Federal Committees (119th Congress)
+pretty_name: Federal Committees
 tags:
 - congress
 - legislation
@@ -26,10 +26,16 @@ configs:
 
 # Federal Committees
 
-Committee-level data for the 119th U.S. Congress (2025–2026): every committee and
+Committee-level data for the sitting U.S. Congress: every committee and
 subcommittee, who sits on each, and every hearing, markup and business meeting
 they have held or scheduled. Refreshed daily alongside
 [chrissoria/federal-bills-active](https://huggingface.co/datasets/chrissoria/federal-bills-active).
+
+The sitting Congress is worked out from the date: the 119th (2025–2026) until
+January 3, 2027, the 120th from then. `committees` and `members` describe the
+sitting Congress and switch to the new one once Congress.gov lists its
+committees; `meetings` keeps the meetings of earlier Congresses as they were
+last fetched, each with its `congress`.
 
 ```python
 from datasets import load_dataset
@@ -50,8 +56,9 @@ One row per committee meeting, newest first.
 
 | Column | Meaning |
 |---|---|
-| `event_id` | Congress.gov event number |
+| `event_id` | Congress.gov event number; one row each |
 | `chamber` | House or Senate |
+| `congress` | The Congress the meeting belongs to (119 for 2025–2026) |
 | `date` | Start time in UTC (ISO 8601). There is no end time in the source. |
 | `meeting_type` | Hearing, Markup, Meeting, Open Business Meeting, Closed Hearing and so on, as published |
 | `status` | Scheduled, Rescheduled, Postponed or Canceled. A past meeting stays "Scheduled"; the source does not mark meetings as held. |
@@ -87,7 +94,7 @@ One row per seat.
 
 | Column | Meaning |
 |---|---|
-| `committee_code` | The committee or subcommittee |
+| `committee_code` | The committee or subcommittee, as Congress.gov writes it. congress-legislators files two House select bodies under `hszs`/`hsqj`; their seats are given Congress.gov's `hlzs00`/`hlqj00`. |
 | `bioguide_id`, `name` | The member |
 | `side` | `majority` or `minority` |
 | `rank` | Seniority on that side of the committee, 1 first |

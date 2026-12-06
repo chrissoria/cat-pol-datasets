@@ -83,6 +83,7 @@ ADDED = {
     "members": [],
 }
 WHOLE = {"year", "ayes", "noes", "not_voting", "times_on_agenda", "items", "sequence", "motions", "motion", "district", "votes"}
+CONTROL = r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"  # what no text column keeps; tabs and line breaks stay
 YES_NO = {"serving", "heading", "votes_read"}
 
 # A clerk's word for a vote that is neither aye nor no, in one of a few kinds. `vote` keeps the word itself.
@@ -420,6 +421,8 @@ def one_shape(name, table, facts):
             out[column] = values.astype("boolean")
         else:
             out[column] = values.map(lambda value: "" if value is None or value is pd.NA or value != value else str(value))
+            # Control characters left by PDF text (Alameda's titles had 727 \x02, "out-of\x02 state"), found 2026-12-05.
+            out[column] = out[column].str.replace(CONTROL, "", regex=True)
     # A reader with no headings among its lines has skipped them: every line it has is an item.
     if name == "agenda_items" and "heading" not in table.columns:
         out["heading"] = pd.array([False] * len(out), dtype="boolean")
@@ -520,9 +523,63 @@ def without_votes(own):
     return out
 
 
-def build_county(key, out_dir, listed=None, folder=None, part="", kind=None):
+def counted(members, votes):
+    """The members with `first_vote`, `last_vote` and `votes` counted from the votes published beside them.
+
+    Two faults this mends, found 2026-12-05. A person with a row for each term carried the whole person's first and last
+    vote and count on every row, so summing `votes` counted a returning supervisor twice (Lassen's Albaugh, 4,751 on
+    each of two rows; Mendocino, Napa). And where only the Board's meetings are kept (the_board: Monterey), the counts
+    were of every body's votes. A vote counts toward the latest of the person's rows begun by its date, or the first row
+    if none had begun: a term the clerk's record leaves out (Legistar often keeps only the latest) goes with the one
+    before it, and every vote by a member is on one row.
+    """
+    import numpy as np
+    out = members.reset_index(drop=True).copy()
+    if not len(out) or "name" not in out.columns:
+        return out
+    starts = (out["start"] if "start" in out.columns else pd.Series("", index=out.index)).fillna("").astype(str)
+    first, last, count = [""] * len(out), [""] * len(out), [0] * len(out)
+    dates_of = {name: group["date"].fillna("").astype(str).to_numpy() for name, group in votes.groupby("member")}
+    for name, rows in out.groupby("name").groups.items():
+        dates = dates_of.get(name)
+        if dates is None:
+            continue
+        rows = sorted(rows, key=lambda row: (starts[row], row))
+        begun = np.array([starts[row] for row in rows], dtype=object)
+        at = np.clip(np.searchsorted(begun, dates, side="right") - 1, 0, None) if len(rows) > 1 else np.zeros(len(dates), int)
+        for place, row in enumerate(rows):
+            mine = dates[at == place]
+            if len(mine):
+                first[row], last[row], count[row] = mine.min(), mine.max(), len(mine)
+    out["first_vote"], out["last_vote"], out["votes"] = first, last, count
+    return out
+
+
+# How a motion ended, where a reader kept the word the minutes print (Kern's "failed"): one spelling in every county.
+RESULT_WORDS = {"fail": "Fail", "failed": "Fail", "pass": "Pass", "passed": "Pass"}
+
+
+def tidied(name, table):
+    """What the one dataset puts right in a reader's table, whatever its reader (2026-12-05): `result` in one spelling;
+    an item with no date of its own dated by its agenda date, or failing that its last action's (Santa Barbara's Legistar
+    has no intro date for 6,924 items of 2010-2019, which sat at the end of every sort with `year` 0)."""
+    if "result" in table.columns:
+        table = table.assign(result=table["result"].map(lambda word: RESULT_WORDS.get(str(word).strip().lower(), word)
+                                                        if isinstance(word, str) else word))
+    if name == "items" and "date" in table.columns:
+        date = table["date"].fillna("").astype(str)
+        for fallback in ("agenda_date", "last_action_date"):
+            if fallback in table.columns:
+                date = date.where(date != "", table[fallback].fillna("").astype(str))
+        year = date.str[:4].map(lambda digits: int(digits) if digits.isdigit() else 0)
+        table = table.assign(date=date, **({"year": year} if "year" in table.columns else {}))
+    return table
+
+
+def build_county(key, out_dir, listed=None, folder=None, part="", kind=None, held=None):
     """One county's files, from the folder its reader wrote (its usual one, unless told another: `part` says if that
-    other is the county's earlier record). Returns its line for the counties table."""
+    other is the county's earlier record). Returns its line for the counties table. `held` is the counties table as
+    published, if the caller has it already."""
     kind = kind or COUNTY
     facts = facts_of(key, listed, kind)
     folders = {"": bills.SCRIPT_DIR / facts["folder"]}
@@ -546,6 +603,7 @@ def build_county(key, out_dir, listed=None, folder=None, part="", kind=None):
     tables = {}
     for name in TABLES:
         table = own[name].drop(columns=[column for column in facts["drop"].get(name, []) if column in own[name].columns])
+        table = counted(table, own["votes"]) if name == "members" else tidied(name, table)
         if name == "votes":
             table = table.assign(read_from=read_from(facts, table, own["meetings"]), vote_kind=table["vote"].fillna("").map(vote_kind))
         tables[name] = one_shape(name, table, facts)
@@ -566,7 +624,7 @@ def build_county(key, out_dir, listed=None, folder=None, part="", kind=None):
                 shutil.copyfile(folder / f"{name}.parquet", kept)
     read_on = datetime.fromtimestamp((folder / "votes.parquet").stat().st_mtime, timezone.utc).strftime("%Y-%m-%d")
     if not here:  # fetched today, read whenever the published table says
-        counties = held_counties(out_dir, kind)
+        counties = held if held is not None else held_counties(out_dir, kind)
         before = counties.loc[counties[kind.fips] == facts["fips"], "read_on"] if counties is not None else []
         read_on = before.iloc[0] if len(before) else read_on
     return county_row(facts, tables, read_on)
@@ -606,14 +664,48 @@ def card(counties, kind=None):
 
 
 def held_counties(out_dir, kind=None):
-    """The counties table to add a county's line to: as published, or failing that as last written here."""
+    """The counties table to add a county's line to, as published; if the dataset has none yet, as last written here.
+
+    A download that fails raises. Until 2026-12-05 any failure fell back to the local file, which a fresh clone in the
+    cloud does not have (ca_county_boards/ is not in git), so one timeout on this small file meant None, no 98% guard, and
+    a counties table of one row published with a card counted from it.
+    """
     kind = kind or COUNTY
-    try:
-        from huggingface_hub import hf_hub_download
-        return pd.read_parquet(hf_hub_download(kind.repo, f"data/{kind.places}.parquet", repo_type="dataset", token=bills.HF_TOKEN))
-    except Exception:
-        path = Path(out_dir) / "data" / f"{kind.places}.parquet"
-        return pd.read_parquet(path) if path.exists() else None
+    from lib.hf_utils import download_published
+    found = download_published(kind.repo, f"data/{kind.places}.parquet", token=bills.HF_TOKEN)
+    if found is not None:
+        return pd.read_parquet(found)
+    path = Path(out_dir) / "data" / f"{kind.places}.parquet"
+    return pd.read_parquet(path) if path.exists() else None
+
+
+# A county is not published over with fewer than 98% of the rows of any of these that are published: a reader run where
+# its own working files are missing, or whose system answered in part, can write far less than it read before. Until
+# 2026-12-05 only votes were checked, so a county with no votes (Ventura, Shasta, Riverside, Imperial, Amador) had no
+# check at all, and elsewhere meetings or agenda lines could go while the votes held. Members are not checked: a board of
+# five may lose one. Outside votes, a table may lose two rows whatever its size (a cancelled meeting, a line struck).
+GUARDED = ("meetings", "agenda_items", "items", "votes")
+
+
+def shrunk(key, row, held, kind=None):
+    """What a county's new line has far fewer of than its published line, or "" if nothing."""
+    kind = kind or COUNTY
+    if held is None or kind.fips not in held.columns:
+        return ""
+    published = held.loc[held[kind.fips] == row[kind.fips]]
+    if not len(published):
+        return ""  # its first publishing
+    published, lost = published.iloc[0], []
+    for name in GUARDED:
+        if name == "votes" and kind.entries[key].get("hold_votes"):
+            continue  # held back: none are published
+        old = pd.to_numeric(published.get(name), errors="coerce")
+        if name not in row or pd.isna(old):
+            continue
+        old, new = int(old), int(row[name])
+        if new < 0.98 * old and (name == "votes" or old - new > 2):
+            lost.append(f"{new} {name} where {old} are published")
+    return "; ".join(lost)
 
 
 def publish_county(key, folder, out_dir=None, part="", kind=None):
@@ -627,11 +719,10 @@ def publish_county(key, folder, out_dir=None, part="", kind=None):
         raise PermissionError(problem)
     out_dir = Path(out_dir or kind.out_dir)
     held = held_counties(out_dir, kind)
-    row = build_county(key, out_dir, folder=folder, part=part, kind=kind)
-    before = held.loc[held[kind.fips] == row[kind.fips], "votes"] if held is not None else []
-    if len(before) and not kind.entries[key].get("hold_votes") and row["votes"] < 0.98 * int(before.iloc[0]):
-        # A reader run where its own working files are missing can write far less than it read before: never over it.
-        raise RuntimeError(f"{key}: {row['votes']} votes where {int(before.iloc[0])} are published; not publishing")
+    row = build_county(key, out_dir, folder=folder, part=part, kind=kind, held=held)
+    lost = shrunk(key, row, held, kind)
+    if lost:
+        raise RuntimeError(f"{key}: {lost}; not publishing")
     counties = counties_table([row], held, kind)
     write(counties, out_dir / "data" / f"{kind.places}.parquet")
     return upload(out_dir, [facts_of(key, kind=kind)["slug"]], True, counties, kind)
@@ -644,11 +735,12 @@ def texts_in(key):
     if (folder / "text").is_dir() and any((folder / "text").iterdir()):
         return
     import tarfile
-    from huggingface_hub import hf_hub_download
-    try:
-        path = hf_hub_download(REPO, f"raw/{facts['slug']}/{TEXTS}", repo_type="dataset", token=bills.HF_TOKEN)
-    except Exception as e:
-        log.warning(f"{key}: no kept texts in the dataset ({type(e).__name__}); its reader starts without them")
+    from lib.hf_utils import download_published
+    # Only a dataset with no such file lets the reader start without them. A download that failed raises (2026-12-05):
+    # the reader would otherwise read every document again and texts_out send the few it managed over the whole set.
+    path = download_published(REPO, f"raw/{facts['slug']}/{TEXTS}", token=bills.HF_TOKEN)
+    if path is None:
+        log.warning(f"{key}: no kept texts in the dataset; its reader starts without them")
         return
     folder.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path, "r:gz") as tar:
@@ -708,7 +800,12 @@ def read_some(minutes, out_dir=OUT_DIR):
         log.info("RESULT: county-boards read=0 failed=0 waiting=0 minutes=0 pushed=False")
         return 1
     started, read, failed = time.time(), [], []
-    counties = held_counties(out_dir)
+    try:
+        counties = held_counties(out_dir)
+    except Exception as e:  # every county would be refused on it in turn: say so once and stop
+        log.error(f"County boards not read: the published counties table could not be read: {type(e).__name__}: {e}")
+        log.info("RESULT: county-boards read=0 failed=0 waiting=0 minutes=0 pushed=False")
+        return 1
     last = dict(zip(counties[COUNTY.fips], counties["read_on"])) if counties is not None else {}
     listed = {body["id"]: body for body in bodies.read_bodies()}
     san_diego = bills.SCRIPT_DIR / COUNTIES["sd-county"]["folder"]
@@ -801,15 +898,26 @@ def main(argv=None, kind=None):
     unknown = [key for key in keys if key not in kind.entries]
     if unknown:
         parser.error(f"no such {kind.place}: {', '.join(unknown)}")
+    # The published table, so that a county not built (not asked for, or failed) keeps its line. Until 2026-12-05 a whole
+    # build dropped the line of every county that failed, and `--county` in a fresh clone published a table of only the
+    # counties named.
+    held = held_counties(out_dir, kind)
+    if held is not None:
+        known = {facts_of(key, listed, kind)["fips"] for key in kind.entries}
+        held = held[held[kind.fips].isin(known)]
     rows, failed = [], []
     for key in keys:
         try:
-            rows.append(build_county(key, out_dir, listed, kind=kind))
+            row = build_county(key, out_dir, listed, kind=kind, held=held)
+            lost = "" if args.no_upload else shrunk(key, row, held, kind)
+            if lost:
+                raise RuntimeError(f"{lost}; not publishing")
+            rows.append(row)
         except Exception as e:
             log.error(f"{key} not built: {type(e).__name__}: {e}")
             failed.append(key)
     path = out_dir / "data" / f"{kind.places}.parquet"
-    counties = counties_table(rows, pd.read_parquet(path) if args.county and path.exists() else None, kind)
+    counties = counties_table(rows, held, kind)
     write(counties, path)
     (out_dir / "README.md").write_text(card(counties, kind), encoding="utf-8")
     slugs = [facts_of(key, listed, kind)["slug"] for key in keys if key not in failed]

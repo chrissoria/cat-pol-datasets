@@ -52,9 +52,10 @@ through the public API that portal itself reads, at
 `{tenant}.api.civicclerk.com/v1`. Nothing is added to what the County entered
 there, and nothing is corrected.
 
-Agendas here run from {first_meeting} to {last_meeting}, across {bodies}
-bodies: the Board, and the commissions and committees the County keeps in the
-same system. {vote_span}
+Agendas here run from {first_meeting} to {last_meeting}. The meetings of all
+{bodies} bodies the County keeps in the same system are listed, the Board and
+its commissions and committees; only the Board's own agendas and votes are
+read. {vote_span}
 
 ## Tables
 
@@ -151,7 +152,9 @@ this system as {board_names}.
   without names has an `action` and no rows in `votes`.
 - A member's name is as the clerk typed it; one person may appear under two
   spellings.
-- Committees and commissions are included; `body` says which.
+- Committees' and commissions' meetings are listed, with no agenda lines and
+  no votes; `body` says which. A meeting the system files under "General" is
+  the Board's when its name says so (a special meeting, a budget hearing).
 - Meetings to come are listed, with nothing done yet.
 
 ## How it is made

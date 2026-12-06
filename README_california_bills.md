@@ -112,13 +112,13 @@ One row per measure.
 | `session` | The two-year session, as in `2025-2026`. |
 | `bill_number` | `AB-679`, `SB-4`, `ACR-12`. A bill of an extraordinary session carries its number: `ABX1-3`. |
 | `bill_id` | The Legislature's own id, as in `202520260AB679`. The key to every other table. |
-| `doc_type` | `assembly_bill`, `senate_bill`, `assembly_constitutional_amendment`, `senate_concurrent_resolution`, `house_resolution` and so on. |
+| `doc_type` | `assembly_bill`, `senate_bill`, `assembly_constitutional_amendment`, `senate_concurrent_resolution`, `house_resolution` and so on; `governors_reorganization_plan` for a Governor's Reorganization Plan (`GRP-1`), which takes effect unless a house rejects it. |
 | `title` | The subject line the measure is known by. A house resolution has none, so what it is "relative to" stands in. |
 | `text` | The text of the newest version, one paragraph to a line. |
 | `url` | The measure's page on the Legislature's site. |
 | `origin_chamber` | `Assembly` or `Senate`. |
 | `sponsor_name` | The lead authors of the newest version, separated by `; `. A committee is named as "Committee on …". |
-| `status` | Where the measure stands: `Chaptered`, `Vetoed`, `Died`, `In Committee Process`, `In Floor Process`, `Pending Referral`, `Passed`, `Failed Passage in Committee` and the like, in the Legislature's words. |
+| `status` | Where the measure stands: `Chaptered`, `Vetoed`, `Died`, `In Committee Process`, `In Floor Process`, `Pending Referral`, `Passed`, `Failed Passage in Committee` and the like, in the Legislature's words. `Vetoed` for every bill the Governor vetoed, although the Legislature's own status moves on to the motion to override the veto. A reorganization plan that took effect has `Passed`. |
 | `current_house` | `Assembly`, `Senate`, or `Secretary of State` for a measure that has been chaptered. |
 | `current_committee` | The committee the measure is before, if it is before one. |
 | `vote_requirement` | `Majority` or `Two Thirds`. |
@@ -139,7 +139,7 @@ One row per measure.
 | `chapter`, `chapter_year` | For a measure that became law or a resolution that was adopted: "Chapter 275, Statutes of 2025". |
 | `versions` | How many versions were printed. |
 | `text_version_id`, `text_version`, `text_date` | Which version `text` and `digest` are. |
-| `veto_date`, `veto_message` | For a vetoed bill, the Governor's message, where the Legislature has published it. |
+| `veto_date`, `veto_message` | For a vetoed bill, the day of the veto and the Governor's message. The export has messages from 2011-2012 on; before that `veto_date` is the day of the veto in the history and `veto_message` is empty. A chaptered bill can carry the message of an item veto or of the Governor's signing here. |
 | `roll_calls` | How many rows `votes` has for the measure. |
 
 In a finished session, `status` is where the measure stood when the session
@@ -180,9 +180,10 @@ One row per roll call.
 | `chamber` | `Assembly`, `Senate`, or `Conference`. |
 | `location_code`, `location` | Where: a committee or a floor. |
 | `motion` | What was voted on, as the clerk recorded it. |
-| `ayes`, `noes`, `not_voting` | The tally. |
+| `ayes`, `noes`, `not_voting` | The tally. `not_voting` is the Legislature's own count, which in committee often leaves out members who were absent: count the `ABS` rows of `member_votes` for everyone who did not vote. |
 | `result` | `PASS` or `FAIL`. |
 | `file_item` | The measure's item number in that day's file. |
+| `tally_from` | `roll_call`: the Legislature's own record of the roll call. `member_votes`: a roll call the Legislature's list leaves out but whose members' votes it gives (about 2,000, nearly all in 2003-2006: votes taken again under a call and the like); the tally is counted from `member_votes`, and `motion` and `result` are empty. |
 
 ## `member_votes`
 
@@ -190,7 +191,7 @@ One row per legislator and roll call.
 
 | Column | Description |
 |---|---|
-| `vote_id` | `vote_id` in `votes`. |
+| `vote_id` | `vote_id` in `votes`. Every row has one. |
 | `bill_id`, `session`, `date` | The measure and the day. |
 | `legislator` | The name as the roll call has it, usually a surname. |
 | `legislator_id` | `legislator_id` in `legislators`; empty for the rare name that matches nobody. |

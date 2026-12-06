@@ -87,6 +87,10 @@ def test_a_name_is_turned_the_way_it_is_said():
     assert ca.full_name("Ward, Christopher M.") == "Christopher M. Ward"
     assert ca.full_name("Avila Farias, Anamarie") == "Anamarie Avila Farias"
     assert ca.full_name("Jones, Reginald", "Jr.") == "Reginald Jones Jr."
+    # A suffix between the commas, or after the surname, is said once at the end (found 2026-12-05).
+    assert ca.full_name("Solache, Jr., José Luis", "Jr.") == "José Luis Solache Jr."
+    assert ca.full_name("Weber Pierson, M.D., Akilah") == "Akilah Weber Pierson M.D."
+    assert ca.full_name("Wesson Jr., Herb J.", "Jr.") == "Herb J. Wesson Jr."
 
 
 def test_a_session_and_a_chapter_are_written_as_people_write_them():
@@ -225,3 +229,58 @@ def test_an_older_session_says_where_a_measure_ended_only_in_its_chapter_and_his
                                        "Read and adopted. (Ayes 70. Noes 0.)", "Read third time, amended.",
                                        "From committee without further action."]})
     assert list(ca.settle_statuses(bills, actions)["status"]) == ["Chaptered", "Vetoed", "Passed", "Died", "Died"]
+
+
+def test_a_members_vote_finds_its_roll_call_when_the_motion_numbers_differ():
+    # Found 2026-12-05: the two vote tables can number one roll call's motion differently.
+    detail = pd.DataFrame({
+        "bill_id": ["b", "b", "b"], "location_code": "SFLOOR", "legislator_name": ["Ames", "Bell", "Bell"],
+        "vote_date_time": ["2005-01-06 10:00:00", "2005-01-06 10:00:00", "2005-01-06 11:00:00"],
+        "vote_date_seq": ["1016", "1016", "1017"], "vote_code": ["AYE", "NO", "AYE"], "motion_id": ["4204", "4204", "9"],
+        "trans_update": "2005-01-07"})
+    summary = pd.DataFrame({"bill_id": ["b"], "location_code": ["SFLOOR"], "vote_date_time": ["2005-01-06 10:00:00"],
+                            "vote_date_seq": ["1016"], "motion_id": ["45272"], "ayes": ["1"], "noes": ["1"], "abstain": ["0"],
+                            "vote_result": ["(PASS)"], "file_item_num": [None]})
+    motions = pd.DataFrame(columns=ca.COLUMNS["BILL_MOTION_TBL"])
+    votes = ca.votes_table(summary, motions, "2005-2006", {})
+    cast = ca.member_votes_table(detail, "2005-2006", pd.DataFrame(columns=["chamber", "author_name", "legislator_id"]), votes)
+    assert set(cast.loc[cast["date"] == "2005-01-06", "vote_id"]) == {"b.SFLOOR.20050106.1016.45272", "b.SFLOOR.20050106.1017.9"}
+    assert set(cast["vote"]) == {"AYE", "NOE"}  # an old file's NO is a NOE
+    # A roll call the roll-call table leaves out gets a row of its own, tallied from the members' votes.
+    extra = ca.unlisted_roll_calls(detail, cast, votes, motions, "2005-2006", {})
+    assert list(extra["vote_id"]) == ["b.SFLOOR.20050106.1017.9"] and extra.iloc[0]["ayes"] == 1
+    assert extra.iloc[0]["tally_from"] == "member_votes" and extra.iloc[0]["result"] == ""
+    assert votes.iloc[0]["tally_from"] == "roll_call"
+
+
+def test_a_roll_call_dated_after_its_session_is_not_its_sessions():
+    frame = pd.DataFrame({"vote_date_time": ["2005-03-01 00:00:00", "2006-11-30 00:00:00", "2007-04-09 01:12:00"]})
+    assert len(ca.within_session(frame, "20052006")) == 2
+
+
+def test_repeated_actions_go_and_ties_keep_the_order_things_happened():
+    history = pd.DataFrame({
+        "bill_id": "b", "bill_history_id": ["12", "10", "11", "13"], "action_date": "2025-04-10 00:00:00",
+        "action": ["Concurred.", "Rule 63 suspended.", "Concurrence pending.", "Concurred."],
+        "action_sequence": "12", "action_code": None, "action_status": None, "primary_location": None,
+        "secondary_location": None, "ternary_location": None, "end_status": None})
+    assert list(ca.actions_table(history, "2025-2026", {})["action"]) == \
+        ["Rule 63 suspended.", "Concurrence pending.", "Concurred."]
+    # Before 2007-2008 there are no sequence numbers and a day's entries are numbered newest first.
+    older = history.assign(action_sequence=None)
+    assert list(ca.actions_table(older, "2005-2006", {})["action"]) == \
+        ["Concurred.", "Concurrence pending.", "Rule 63 suspended."]
+
+
+def test_a_vetoed_bill_says_so_whatever_the_status_moved_on_to():
+    table_ = pd.DataFrame({"bill_id": ["a", "b", "c", "d"], "measure_type": ["SB", "AB", "AB", "GRP"],
+                           "chapter": ["", "Chapter 9, Statutes of 2011", "", ""],
+                           "status": ["In Floor Process", "Chaptered", "", ""], "veto_date": ["", "2011-04-01", "", ""]})
+    actions = pd.DataFrame({
+        "bill_id": ["a", "a", "c", "c", "d"], "date": ["2025-10-11", "2026-11-30", "2023-03-20", "2024-11-30", "2025-07-05"],
+        "action": ["Vetoed by Governor.", "Last day to consider Governor's veto pursuant to Joint Rule 58.5.",
+                   "Referred to Com. on BUDGET.", "From committee without further action.", "Plan takes effect."],
+        "status_after": ["Vetoed", "In Floor Process", "In Committee Process", "", ""]})
+    out = ca.mark_vetoes(ca.fill_statuses(table_, actions), actions)
+    assert list(out["status"]) == ["Vetoed", "Chaptered", "In Committee Process", "Passed"]
+    assert list(out["veto_date"]) == ["2025-10-11", "2011-04-01", "", ""]  # an item veto's date stays; a chapter wins

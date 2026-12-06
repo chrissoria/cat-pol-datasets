@@ -125,7 +125,13 @@ def test_a_readers_tables_for_a_county_board_go_to_the_one_dataset(monkeypatch, 
     assert council_tables.board_of("chrissoria/fresno-council") is None and council_tables.board_of(boards.REPO) is None
     asked = []
     import huggingface_hub
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda repo, file, **more: asked.append((repo, file)) or "nowhere.parquet")
+    from huggingface_hub.utils import EntryNotFoundError
+
+    def absent(repo, file, **more):  # the dataset has no such file (a failed download raises: test_publish_guards.py)
+        asked.append((repo, file))
+        raise EntryNotFoundError(f"{file} is not in {repo}")
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", absent)
     assert council_tables.published("chrissoria/san-mateo-county-board", "votes") is None  # nothing there to read, and no error
     council_tables.published("chrissoria/oakland-council", "votes")
     assert asked == [(boards.REPO, "raw/san-mateo/votes.parquet"), ("chrissoria/ca-city-councils", "raw/oakland/votes.parquet")]

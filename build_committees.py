@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-Committee-level data for the current Congress, as three tables:
+Committee-level data for the sitting Congress (bills.CONGRESS, from the date), as three tables:
 
   committees.parquet          one row per committee and subcommittee
   committee_members.parquet   one row per seat on a committee
   committee_meetings.parquet  one row per hearing, markup or business meeting,
                               past and scheduled
+
+The committee list and the seats are the sitting Congress's; the meetings
+table keeps earlier Congresses' meetings as they were last fetched.
 
 Meetings and the committee list come from the Congress.gov API. Membership
 comes from the public-domain congress-legislators project, because the API does
@@ -79,6 +82,24 @@ def system_code(thomas_id):
     """congress-legislators writes HSIF and HSIF02; the API writes hsif00 and hsif02."""
     code = thomas_id.lower()
     return code + "00" if len(code) == 4 else code
+
+
+def api_codes(members, committees):
+    """Seats under the committee codes the API uses. congress-legislators files two House select bodies under HS
+    (HSZS, HSQJ) where the API has HL (hlzs00, hlqj00), so 31 seats matched no committee (found 2026-12-05 by the
+    dataset audit): a seat code the list lacks takes its HL twin when the list has that."""
+    if members.empty:
+        return members
+    known = set(committees["committee_code"])
+
+    def api_code(code):
+        if code in known or not code.startswith("hs") or "hl" + code[2:] not in known:
+            return code
+        return "hl" + code[2:]
+
+    members = members.copy()
+    members["committee_code"] = members["committee_code"].map(api_code)
+    return members
 
 
 def fetch_members():
@@ -227,6 +248,9 @@ def fetch_meetings(existing, max_minutes=None, congress=bills.CONGRESS, pause=0)
     left = len(todo) - len(rows)
     if combined.empty:
         return combined, len(rows), left
+    # The paged list can shift while it is read and name a meeting twice: event 337761 was in the table twice
+    # (found 2026-12-05 by the dataset audit).
+    combined = combined.drop_duplicates("event_id", keep="last")
     combined = combined.sort_values(["date", "event_id"], ascending=[False, True]).reset_index(drop=True)
     return combined, len(rows), left
 
@@ -390,11 +414,18 @@ def main(argv=None):
         bootstrap_from_hub(out)
     existing = pd.read_parquet(meetings_file) if meetings_file.exists() and not args.full else pd.DataFrame()
 
-    committees = fetch_committee_list()
+    congress = bills.CONGRESS
+    committees = fetch_committee_list(congress)
     if committees.empty:
+        days_in = (pd.Timestamp(bills.today_in_washington()) - pd.Timestamp(bills.congress_start(congress))).days
+        if days_in < bills.NEW_CONGRESS_GRACE_DAYS:
+            # A new Congress is listed some days after it begins; the tables stay as published until it is.
+            log.warning(f"No committees of the {bills.ordinal(congress)} Congress listed yet; nothing written")
+            log.info(f"RESULT: federal-committees committees=0 congress={congress} pushed=False")
+            return 0
         log.error("The committee list came back empty; nothing written")
         return 1
-    members = fetch_members()
+    members = api_codes(fetch_members(), committees)
     if not members.empty:
         counts = members.groupby("committee_code").size()
         committees["n_members"] = committees["committee_code"].map(counts).fillna(0).astype(int)
@@ -404,7 +435,7 @@ def main(argv=None):
         members.to_parquet(out / "committee_members.parquet", index=False)
     committees.to_parquet(out / "committees.parquet", index=False)
 
-    meetings, fetched, _ = fetch_meetings(existing, args.max_minutes)
+    meetings, fetched, _ = fetch_meetings(existing, args.max_minutes, congress)
     # Never replace the published meetings with a shorter list: a partial listing is an API hiccup, not news.
     shrank = len(meetings) < 0.98 * len(existing)
     if not meetings.empty and not shrank:
@@ -415,7 +446,9 @@ def main(argv=None):
     elif not args.no_upload:
         pushed = upload(out)
     if not shrank:
-        write_app_snapshot(committees, members, meetings, upload_it=not args.no_upload)
+        # The table keeps every Congress's meetings; the map shows the sitting one's committees and meetings.
+        current = meetings[meetings["congress"].astype(str) == str(congress)] if "congress" in meetings else meetings
+        write_app_snapshot(committees, members, current, upload_it=not args.no_upload)
     log.info(f"RESULT: federal-committees committees={len(committees)} seats={len(members)} meetings={len(meetings)} "
              f"fetched={fetched} pushed={pushed}")
     return 1 if shrank else 0
