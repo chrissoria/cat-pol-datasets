@@ -59,10 +59,11 @@ def _within(deadline: float, fn, *args):
 
 def repair_subjects(df: pd.DataFrame, api_key: str, log, budget_s: float, cap: int = SUBJECTS_REPAIR_PER_RUN
                     ) -> tuple[pd.DataFrame, int]:
-    """Re-read the subjects of laws whose `subjects` hold the old parser's key names: one Congress.gov call each,
-    newest first, a slice a run (5,739 rows on 2026-12-05; a full repair is ~6 hours at api.data.gov's hourly limit)."""
+    """Re-read the subjects of laws whose `subjects` hold the old parser's key names, newest first, a slice a run
+    (5,739 rows on 2026-12-05, repaired in full that day). fetch_subjects reads GovInfo's bulk file (108th Congress
+    on, fast), else the Congress.gov API, which took 20-60 s a call."""
     import time
-    from enrich_federal_dataset import CONGRESS_BASE, _api_get
+    from enrich_federal_dataset import fetch_subjects
     df = df.copy()
     todo = df[(df["subjects"].astype(str) == SUBJECTS_BUG) & df["bill_type"].astype(str).str.len().gt(0)
               & df["bill_number"].astype(str).str.len().gt(0)].sort_values("date", ascending=False)
@@ -70,19 +71,17 @@ def repair_subjects(df: pd.DataFrame, api_key: str, log, budget_s: float, cap: i
     for idx, row in todo.head(cap).iterrows():
         if time.monotonic() - start > budget_s:
             break
-        url = f"{CONGRESS_BASE}/bill/{row['congress']}/{str(row['bill_type']).lower()}/{row['bill_number']}/subjects"
+        time.sleep(0.5)   # GovInfo's bulk files answer in 0.2 s: pace them
         try:
-            data = _within(60, _api_get, url, api_key)
+            subjects = _within(90, fetch_subjects, row["congress"], row["bill_type"], row["bill_number"], api_key)
         except Exception as e:  # noqa: BLE001
             log.warning(f"[Federal] subjects for {row['law_number']} not fetched: {type(e).__name__}")
             continue
-        if data is None:
+        if subjects is None:
             # nothing came back (a failure, or no such bill): leave the row as it is, so it is asked again, rather
             # than overwrite the marker with an empty value that would never be repaired
             continue
-        subjects = data.get("subjects", {})
-        subjects = subjects.get("legislativeSubjects", []) if isinstance(subjects, dict) else subjects
-        df.at[idx, "subjects"] = "; ".join(s.get("name", "") for s in subjects if isinstance(s, dict) and s.get("name"))
+        df.at[idx, "subjects"] = subjects
         done += 1
     left = int(len(todo)) - done
     if done or left:

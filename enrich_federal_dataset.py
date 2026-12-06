@@ -79,6 +79,65 @@ def _api_get(url: str, api_key: str, max_retries: int = 3) -> dict | None:
 
 
 # ---------------------------------------------------------------------------
+# Legislative subjects: GovInfo's Bill Status bulk file first, the API second
+# ---------------------------------------------------------------------------
+
+BILLSTATUS = "https://www.govinfo.gov/bulkdata/BILLSTATUS/{c}/{t}/BILLSTATUS-{c}{t}{n}.xml"
+BULK_HEADERS = {"User-Agent": "cat-pol-dataset-builder/1.0 (academic research)"}
+SUBJECTS_LIMIT = 250
+
+
+def bulk_subjects(congress, bill_type, number) -> str | None:
+    """'; '-joined legislative subjects from GovInfo's Bill Status bulk file (108th Congress on), or None when there is
+    no file. Same names, same order as the API (checked 2026-12-05), and fast: 0.2 s a file, where the API's subjects
+    endpoint took 20-60 s a call and timed out on half of them that day."""
+    import xml.etree.ElementTree as ET
+    url = BILLSTATUS.format(c=congress, t=str(bill_type).lower(), n=number)
+    try:
+        r = requests.get(url, headers=BULK_HEADERS, timeout=30)
+    except requests.exceptions.RequestException:
+        return None
+    if r.status_code != 200:
+        return None
+    try:
+        bill = ET.fromstring(r.content).find("bill")
+    except ET.ParseError:
+        return None
+    if bill is None:
+        return None
+    subj = bill.find("subjects")
+    if subj is None:
+        return ""
+    # the old schema nests subjects/billSubjects/legislativeSubjects, the current one subjects/legislativeSubjects
+    return "; ".join(n.text.strip() for ls in subj.iter("legislativeSubjects") for n in ls.iter("name")
+                     if n.text and n.text.strip())
+
+
+def fetch_subjects(congress, bill_type, number, api_key: str) -> str | None:
+    """'; '-joined legislative subjects of a bill, or None if neither source answered (leave the row for a retry).
+    The bulk file first (108th Congress on), then the API with limit=250: the API pages at 20 items, the policy area and
+    19 subjects, so without a limit every bill with more than 19 subjects was cut off (found 2026-12-05)."""
+    try:
+        if int(congress) >= 108:
+            s = bulk_subjects(congress, bill_type, number)
+            if s is not None:
+                return s
+    except (TypeError, ValueError):
+        pass
+    data = _api_get(f"{CONGRESS_BASE}/bill/{congress}/{str(bill_type).lower()}/{number}/subjects"
+                    f"?limit={SUBJECTS_LIMIT}", api_key)
+    if data is None:
+        return None
+    subjects = data.get("subjects", [])
+    if isinstance(subjects, dict):
+        # the API nests them: {"legislativeSubjects": [{"name": ...}], "policyArea": {...}}. Iterating the dict wrote
+        # its KEYS, "legislativeSubjects; policyArea", into 5,739 of 5,742 rows (found 2026-12-05 by the dataset audit)
+        subjects = subjects.get("legislativeSubjects", [])
+    return "; ".join(s.get("name", "") if isinstance(s, dict) else str(s)
+                     for s in subjects if (s.get("name") if isinstance(s, dict) else s))
+
+
+# ---------------------------------------------------------------------------
 # Fetch bill metadata for a single law
 # ---------------------------------------------------------------------------
 
@@ -158,24 +217,12 @@ def fetch_bill_details(bill_url: str, api_key: str) -> dict:
     # Introduced date
     result["introduced_date"] = bill.get("introducedDate", "")
 
-    # Subjects (fetch separately)
-    subjects_url = bill.get("subjects", {}).get("url", "")
-    if subjects_url:
+    # Subjects (fetch separately: the bulk file, else the API with a page limit; see fetch_subjects)
+    if bill.get("subjects", {}).get("url", ""):
         _jittered_sleep(0.5)
-        subj_data = _api_get(subjects_url, api_key)
-        if subj_data:
-            subjects = subj_data.get("subjects", [])
-            if isinstance(subjects, dict):
-                # the API now nests them: {"legislativeSubjects": [{"name": ...}], "policyArea": {...}}. Iterating
-                # the dict wrote its KEYS, "legislativeSubjects; policyArea", into 5,739 of 5,742 rows (found
-                # 2026-12-05 by the dataset audit)
-                subjects = subjects.get("legislativeSubjects", [])
-            subj_names = [
-                s.get("name", "") if isinstance(s, dict) else str(s)
-                for s in subjects
-                if (s.get("name") if isinstance(s, dict) else s)
-            ]
-            result["subjects"] = "; ".join(subj_names)
+        subjects = fetch_subjects(bill.get("congress"), bill.get("type"), bill.get("number"), api_key)
+        if subjects is not None:
+            result["subjects"] = subjects
 
     return result
 
