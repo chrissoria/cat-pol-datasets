@@ -37,6 +37,7 @@ import pandas as pd
 import requests
 
 import build_federal_bills as bills
+from lib.logging_utils import redact
 
 log = logging.getLogger(__name__)
 
@@ -229,7 +230,7 @@ def merge(existing, listing, fetch_text=True):
                 text = order_text(doc)
                 time.sleep(0.3)
             except requests.RequestException as e:
-                log.warning(f"No text for order {number or doc.get('document_number')}: {e}")
+                log.warning(f"No text for order {number or doc.get('document_number')}: {redact(e)}")
         if fetch_text and not text:
             continue  # the next run tries again, rather than keeping an order with no text
         president = president_label((doc.get("president") or {}).get("name") or "", signed)

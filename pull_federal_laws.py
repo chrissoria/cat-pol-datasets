@@ -12,6 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from lib.document_text import jittered_sleep
+from lib.logging_utils import redact
 from lib.hf_utils import load_hf_dataset, push_hf_dataset
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -129,7 +130,7 @@ def enrich_missing(df: pd.DataFrame, api_key: str, log, budget_s: float) -> tupl
                 continue
             details = _within(90, fetch_bill_details, bill["bill_url"], api_key)
         except Exception as e:  # noqa: BLE001
-            log.warning(f"[Federal] metadata for {row['law_number']} not fetched: {type(e).__name__}: {e}")
+            log.warning(f"[Federal] metadata for {row['law_number']} not fetched: {type(e).__name__}: {redact(e)}")
             continue
         for c in ENRICH_FIELDS:
             v = {**bill, **details}.get(c, "")
@@ -205,7 +206,7 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
                 break
             jittered_sleep(0.5)
     except Exception as e:
-        log.error(f"[Federal] GovInfo listing failed at offset {offset}: {type(e).__name__}: {e}")
+        log.error(f"[Federal] GovInfo listing failed at offset {offset}: {type(e).__name__}: {redact(e)}")
         return 1
     public_pkgs = [p for p in all_pkgs if p.get("docClass", "").upper() == "PUBLIC"]
     new_pkgs = [p for p in public_pkgs if p["packageId"] not in existing_ids]

@@ -44,6 +44,7 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+from lib.logging_utils import redact
 from dotenv import load_dotenv
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -224,7 +225,7 @@ def api_get(endpoint, params=None, retries=3, timeout=30):
             if attempt < retries - 1:
                 time.sleep(2)
                 continue
-            log.error(f"API request failed: {endpoint} — {e}")
+            log.error(f"API request failed: {endpoint} — {redact(e)}")
             API_FAILURES += 1
             return None
     API_FAILURES += 1
@@ -1260,7 +1261,7 @@ def run_step(name, run, failed):
         failed.append(name)
         return
     except BaseException as e:
-        log.error(f"Step {name} failed: {type(e).__name__}: {e}")
+        log.error(f"Step {name} failed: {type(e).__name__}: {redact(e)}")
         failed.append(name)
         return
     if code not in (None, 0):

@@ -28,6 +28,8 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
+from lib.logging_utils import redact
+
 CHECKPOINT_DIR = Path(__file__).parent / "checkpoints" / "federal"
 CONGRESS_BASE = "https://api.congress.gov/v3"
 ENRICHMENT_FILE = CHECKPOINT_DIR / "federal_enrichment.parquet"
@@ -74,7 +76,7 @@ def _api_get(url: str, api_key: str, max_retries: int = 3) -> dict | None:
             if attempt < max_retries - 1:
                 _jittered_sleep(3 * (attempt + 1))
             else:
-                print(f"  API error: {e}")
+                print(f"  API error: {redact(e)}")
     return None
 
 
