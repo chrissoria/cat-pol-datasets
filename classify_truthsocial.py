@@ -9,6 +9,13 @@ from pathlib import Path
 
 import pandas as pd
 
+# Posts labelled a run, newest first, and the chunk size. The step had no cap and no stop: on 2026-12-04, with the
+# subscription's 5-hour limit used up, it asked for all 3,966 waiting posts one by one, every call refused, and the
+# run took 7.5 h (audit 2026-12-05). Now it is CLASSIFY_PER_RUN a run (lib/labeler.py may set it;
+# CATPOL_CLASSIFY_PER_RUN overrides), in chunks of CLASSIFY_CHUNK, stopping at the first chunk with no post labelled.
+CLASSIFY_PER_RUN = int(os.getenv("CATPOL_CLASSIFY_PER_RUN", "500"))
+CLASSIFY_CHUNK = 25
+
 CAT_COLS = [
     "cat_attacking_individual",
     "cat_attacking_opposition",
@@ -66,40 +73,60 @@ def classify_truthsocial_posts(
             needs_classify = updated[
                 (updated["text"].fillna("").str.strip().str.len() > 20)
                 & (updated["cat_other"].isna())
-                & (pd.to_datetime(updated["datetime"], errors="coerce") >= "2024-11-05")
+                & (pd.to_datetime(updated["datetime"], errors="coerce", utc=True)
+                   >= pd.Timestamp("2024-11-05", tz="UTC"))
             ]
+            cap = getattr(labeler, "CLASSIFY_PER_RUN", CLASSIFY_PER_RUN)
+            if len(needs_classify) > cap:
+                log.info(f"{tag} {len(needs_classify)} posts wait; classifying the newest {cap} this run")
+                needs_classify = needs_classify.assign(
+                    _when=pd.to_datetime(needs_classify["datetime"], errors="coerce", utc=True)) \
+                    .sort_values("_when", ascending=False).head(cap).drop(columns="_when")
             if len(needs_classify) > 0:
                 log.info(f"{tag} Classifying {len(needs_classify)} new text posts ({labeler.MODEL} via {labeler.SOURCE})...")
-                try:
-                    result = pol.classify(
-                        input_data=needs_classify["text"].tolist(),
-                        categories=CAT_NAMES,
-                        document_context="Trump Truth Social posts",
-                        system_prompt=CAT_SYSTEM_PROMPT,
-                        models=[(labeler.MODEL, labeler.SOURCE, None, {"creativity": 0})],
-                        max_workers=labeler.WORKERS,
-                        add_other=False,
-                        check_verbosity=False,
-                        safety=True,
-                        filename="truthsocial_classify_checkpoint",
-                        save_directory=str(checkpoint_dir),
-                        thinking_budget=labeler.THINKING_BUDGET,
-                    )
+                if "cat_model" not in updated.columns:
+                    updated["cat_model"] = pd.NA
+                classified = 0
+                for chunk_start in range(0, len(needs_classify), CLASSIFY_CHUNK):
+                    chunk = needs_classify.iloc[chunk_start:chunk_start + CLASSIFY_CHUNK]
+                    try:
+                        result = pol.classify(
+                            input_data=chunk["text"].tolist(),
+                            categories=CAT_NAMES,
+                            document_context="Trump Truth Social posts",
+                            system_prompt=CAT_SYSTEM_PROMPT,
+                            models=[(labeler.MODEL, labeler.SOURCE, None, {"creativity": 0})],
+                            max_workers=labeler.WORKERS,
+                            add_other=False,
+                            check_verbosity=False,
+                            safety=True,
+                            filename="truthsocial_classify_checkpoint",
+                            save_directory=str(checkpoint_dir),
+                            thinking_budget=labeler.THINKING_BUDGET,
+                        )
+                    except Exception as e:
+                        log.warning(f"{tag} Classification failed: {e}; the rest wait for the next run")
+                        break
                     # One model gives `category_N`; an ensemble gives `..._consensus`. Only a row that succeeded is
-                    # labelled, so a failed one is asked again on the next run.
+                    # labelled, and only a row still unlabelled is asked, so a label is never overwritten and a
+                    # failed row is asked again on the next run.
                     label_cols = [c for c in result.columns if "consensus" in c] or \
                         [c for c in result.columns if c.startswith("category_")]
-                    if "cat_model" not in updated.columns:
-                        updated["cat_model"] = pd.NA
-                    for i, (orig_idx, _) in enumerate(needs_classify.iterrows()):
+                    done = 0
+                    for i, (orig_idx, _) in enumerate(chunk.iterrows()):
                         if i < len(result) and result.iloc[i].get("processing_status") == "success":
                             for cat_col, label_col in zip(CAT_COLS, label_cols):
                                 updated.at[orig_idx, cat_col] = result.iloc[i].get(label_col, 0)
                             updated.at[orig_idx, "cat_model"] = labeler.MODEL
-                    classified = result["processing_status"].eq("success").sum()
-                    log.info(f"{tag} Classified {classified}/{len(needs_classify)} posts")
-                except Exception as e:
-                    log.warning(f"{tag} Classification failed: {e}")
+                            done += 1
+                    classified += done
+                    if done == 0:
+                        # Every post in the chunk refused: a usage limit or an outage, not bad posts. Asking the
+                        # rest would only spend the window the cloud routines share.
+                        log.warning(f"{tag} No post in a chunk of {len(chunk)} was classified; stopping, "
+                                    f"{len(needs_classify) - chunk_start - len(chunk)} wait for the next run")
+                        break
+                log.info(f"{tag} Classified {classified}/{len(needs_classify)} posts")
             else:
                 log.info(f"{tag} No new posts to classify")
         else:

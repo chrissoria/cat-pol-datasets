@@ -3,9 +3,10 @@
 The daily run of California's city councils and city ordinances, a routine of its own (docs/cloud_routine.md).
 
 The councils go into chrissoria/ca-city-councils (San Diego by build_sd_council.py; Oakland, Fresno and Salinas by
-build_legistar_council.py; Long Beach is not here, its record in Legistar ending in 2023), and Berkeley's ordinances
-into berkeley-ordinances. Each step's failure stops that step only. Each logs its own RESULT line, and this script
-ends with one of its own:
+build_legistar_council.py; Long Beach by build_primegov_board.py, its record in Legistar, which ends in 2023, kept as its
+earlier one), and Berkeley's ordinances into berkeley-ordinances. Last, the Capitol World rooms behind their tables are
+rebuilt. Each step's failure stops that step only. Each logs its own RESULT line, and this script ends with one of its
+own:
 
     RESULT: ca-cities steps=<n> failed=<names> pushed=<True|False>
 

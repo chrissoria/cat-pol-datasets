@@ -402,5 +402,47 @@ def test_the_card_has_the_countys_facts_written_in(monkeypatch, tmp_path):
     assert "tularecounty.primegov.com" in text and "Votes are recorded from 2023-01-07 to 2023-11-07" in text
     tables["votes"] = tables["votes"].iloc[0:0]
     assert "publishes its minutes only as PDFs" in prime.card(KEY, tables)
-    assert sorted(prime.BOARDS) == ["shasta-county", "tulare-county", "ventura-county"]
+    # Long Beach's council was added in e1d178b; its tables go to the one dataset of city councils.
+    assert sorted(prime.BOARDS) == ["long-beach-council", "shasta-county", "tulare-county", "ventura-county"]
     assert prime.repo_of("ventura-county") == "chrissoria/ventura-county-board"
+    assert prime.repo_of("long-beach-council") == "chrissoria/long-beach-council"
+
+
+def test_a_file_number_that_opens_an_item_is_its_file_and_the_words_after_it_its_title():
+    assert prime.numbered(["25-55694", "Recommendation to adopt a resolution", "and to do more."], "3") == \
+        ("3", "25-55694", "Recommendation to adopt a resolution", "and to do more.")
+    assert prime.numbered(["24-54738-01", "Recommendation to receive and file;"], "") == ("", "24-54738-01", "Recommendation to receive and file;", "")
+    assert prime.numbered(["25-55694"], "3") == ("3", "", "25-55694", "")  # nothing after it: the number is all the line says
+    assert prime.numbered(["2026 COMMUNITY DEVELOPMENT WEEK"], "4") == ("4", "", "2026 COMMUNITY DEVELOPMENT WEEK", "")
+    page = ("<html><body><table class='item-table' data-itemid='55718'><tr><td class='number-cell'>1.</td><td>"
+            "<div id='AgendaItem_55718'><p>24-55942</p><p>Recommendation to approve the minutes.</p></div></td></tr></table>"
+            "<table><tr><td>A motion was made by Allen, seconded by Kerr, to approve recommendation.</td></tr></table>"
+            "<table><tr><td>Yes:</td></tr><tr><td>2</td></tr><tr><td>Allen, Kerr</td></tr></table></body></html>")
+    lines = prime.lines_of("long-beach-council", page)
+    assert [(line["id"], line["number"], line["file"], line["title"]) for line in lines] == \
+        [("p55718", "1", "24-55942", "Recommendation to approve the minutes.")]
+
+
+def test_lines_held_from_before_are_mended_into_the_form_a_reading_now_gives(monkeypatch):
+    agenda = pd.DataFrame([
+        {"item_id": "55718", "meeting_id": "5831", "matter_id": "55718", "matter_file": "", "title": "24-55942", "heading": False,
+         "description": "Recommendation to adopt an ordinance\non parking.", "doc_type": "other"},
+        {"item_id": "s900", "meeting_id": "5831", "matter_id": "", "matter_file": "", "title": "CONSENT CALENDAR", "heading": True,
+         "description": "", "doc_type": ""}])
+    votes = pd.DataFrame([{"item_id": "55718", "meeting_id": "5831", "matter_id": "55718", "matter_file": "", "member": "Allen", "vote": "AYE"},
+                          {"item_id": "s900", "meeting_id": "5831", "matter_id": "", "matter_file": "", "member": "Allen", "vote": "AYE"}])
+    mended, cast = prime.mended("long-beach-council", agenda, votes)
+    assert mended.loc[0, ["item_id", "matter_id", "matter_file", "title", "description"]].tolist() == \
+        ["p55718", "p55718", "24-55942", "Recommendation to adopt an ordinance", "on parking."]
+    assert mended.loc[1, "item_id"] == "s900" and list(cast["item_id"]) == ["p55718", "s900"] and list(cast["matter_file"]) == ["24-55942", ""]
+    again, cast_again = prime.mended("long-beach-council", mended, cast)
+    assert again.equals(mended) and cast_again.equals(cast)
+    county_agenda, _ = prime.mended(KEY, agenda, votes)  # a county has no mark: its ids stay as they are
+    assert county_agenda.loc[0, "item_id"] == "55718" and county_agenda.loc[0, "matter_file"] == "24-55942"
+
+
+def test_a_countys_votes_are_those_at_its_boards_meetings_and_a_citys_are_every_bodys():
+    votes = pd.DataFrame({"meeting_id": ["1", "2", "3"], "member": ["A", "B", "C"]})
+    meetings = pd.DataFrame({"meeting_id": ["1", "2"], "committee_id": ["25", "16"]})  # 2 is the Planning Commission's; 3 is not listed
+    assert list(prime.the_boards_votes(KEY, votes, meetings)["member"]) == ["A", "C"]
+    assert list(prime.the_boards_votes("long-beach-council", votes, meetings)["member"]) == ["A", "B", "C"]

@@ -38,7 +38,7 @@ CHECKPOINT_DIR = Path(__file__).parent / "checkpoints"
 API_BASE = "https://webapi.legistar.com/v1"
 
 HEADERS = {
-    "User-Agent": "cat-pol-dataset-builder/1.0 (academic research; chrissoria@berkeley.edu)",
+    "User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)",  # the project's named agent (CLAUDE.md, hosts rule)
 }
 
 # City configurations: slug → (display_name, hf_repo, matter_types)
@@ -231,7 +231,7 @@ def _document_url(url: str) -> str:
 
 
 def _download(url: str, session: requests.Session, tries: int = 4) -> tuple[bytes, str]:
-    """GET a document, backing off on 429, 5xx and dropped connections. Returns (bytes, "ok" or why not)."""
+    """GET a document, backing off on 5xx and dropped connections (a 429 is not asked again). Returns (bytes, "ok" or why not)."""
     url = _document_url(url)
     status = "download_failed"
     for attempt in range(tries):
@@ -243,8 +243,8 @@ def _download(url: str, session: requests.Session, tries: int = 4) -> tuple[byte
             if resp.status_code == 200:
                 return resp.content, "ok"
             status = f"download_failed:{resp.status_code}"
-            if resp.status_code != 429 and resp.status_code < 500:
-                break  # 403, 404 and the like will not get better
+            if resp.status_code < 500:
+                break  # 403, 404 will not get better, and a 429 is a refusal, not asked again (CLAUDE.md, hosts rule)
         if attempt < tries - 1:
             time.sleep(15 * 2 ** attempt)
     return b"", status

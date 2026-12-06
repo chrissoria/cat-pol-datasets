@@ -30,7 +30,7 @@ CHECKPOINT_DIR = Path(__file__).parent / "checkpoints" / "la"
 DATASET_PATH = CHECKPOINT_DIR / "la_final_dataset.parquet"
 
 HEADERS = {
-    "User-Agent": "cat-pol-dataset-builder/1.0 (academic research; chrissoria@berkeley.edu)",
+    "User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)",  # the project's named agent (CLAUDE.md, hosts rule)
 }
 
 

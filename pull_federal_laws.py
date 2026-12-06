@@ -12,6 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from lib.document_text import jittered_sleep
+from lib.logging_utils import redact
 from lib.hf_utils import load_hf_dataset, push_hf_dataset
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -45,6 +46,36 @@ def enacted_date(text: str) -> str | None:
     if not m or m.group(1).lower() not in _MONTHS:
         return None
     return f"{m.group(3)}-{_MONTHS[m.group(1).lower()]:02d}-{int(m.group(2)):02d}"
+
+
+def law_date(issued: str | None, printed: str | None, previous: str | None) -> str:
+    """GovInfo's dateIssued unless it breaks the sequence (earlier than the previous law of the Congress) and the date
+    printed in the law does not; dateIssued when there is nothing to compare."""
+    if not printed or printed == issued:
+        return issued or printed or ""
+    if not issued:
+        return printed
+    if previous and issued < previous <= printed:
+        return printed
+    return issued
+
+
+def previous_law_date(existing: pd.DataFrame, new_rows: list[dict], congress, law_num) -> str | None:
+    """The date of the highest-numbered law of the same Congress below `law_num`, among the published rows and those
+    already built in this run."""
+    try:
+        n = int(law_num)
+    except (TypeError, ValueError):
+        return None
+    rows = [(r.get("law_number"), r.get("date")) for r in new_rows]
+    if len(existing):
+        rows += list(zip(existing["law_number"].astype(str), existing["date"].astype(str)))
+    best = None
+    for ln, d in rows:
+        m = re.match(rf"Pub\.L\. {congress}-0*(\d+)$", str(ln or ""))
+        if m and int(m.group(1)) < n and d and (best is None or int(m.group(1)) > best[0]):
+            best = (int(m.group(1)), str(d)[:10])
+    return best[1] if best else None
 
 
 def _within(deadline: float, fn, *args):
@@ -129,7 +160,7 @@ def enrich_missing(df: pd.DataFrame, api_key: str, log, budget_s: float) -> tupl
                 continue
             details = _within(90, fetch_bill_details, bill["bill_url"], api_key)
         except Exception as e:  # noqa: BLE001
-            log.warning(f"[Federal] metadata for {row['law_number']} not fetched: {type(e).__name__}: {e}")
+            log.warning(f"[Federal] metadata for {row['law_number']} not fetched: {type(e).__name__}: {redact(e)}")
             continue
         for c in ENRICH_FIELDS:
             v = {**bill, **details}.get(c, "")
@@ -205,7 +236,7 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
                 break
             jittered_sleep(0.5)
     except Exception as e:
-        log.error(f"[Federal] GovInfo listing failed at offset {offset}: {type(e).__name__}: {e}")
+        log.error(f"[Federal] GovInfo listing failed at offset {offset}: {type(e).__name__}: {redact(e)}")
         return 1
     public_pkgs = [p for p in all_pkgs if p.get("docClass", "").upper() == "PUBLIC"]
     new_pkgs = [p for p in public_pkgs if p["packageId"] not in existing_ids]
@@ -248,10 +279,14 @@ def pull_federal_laws(log: logging.Logger, dry_run: bool = False) -> int:
             jittered_sleep(1.0)
         except Exception:
             pass
-        # The enactment date printed in the law over GovInfo's dateIssued, which was wrong for five laws (119-76 a year
-        # early); law numbers unpadded ('106-032' missed every join). Both found 2026-12-05 by the audit.
+        # Law numbers unpadded ('106-032' missed every join). The date: GovInfo's dateIssued, or the enactment date
+        # printed in the law when they disagree, whichever keeps the law in sequence after the previous law of its
+        # Congress. Both sources err: dateIssued put 119-76 a year early, and 108-199's own header misprints 2003 for
+        # 2004 (found 2026-12-05).
         law_num = law_num.lstrip("0") or law_num
-        new_rows.append({"date": enacted_date(text) or pkg.get("dateIssued", "")[:10], "congress": str(congress_num), "law_number": f"Pub.L. {congress_num}-{law_num}" if law_num else "", "package_id": pid, "doc_type": "public_law", "title": pkg.get("title", ""), "short_title": short_title, "pages": pages, "text": text, "url": f"https://www.govinfo.gov/app/details/{pid}", "pdf_url": pdf_url})
+        new_rows.append({"date": law_date(pkg.get("dateIssued", "")[:10], enacted_date(text),
+                                          previous_law_date(existing_df, new_rows, congress_num, law_num)),
+                         "congress": str(congress_num), "law_number": f"Pub.L. {congress_num}-{law_num}" if law_num else "", "package_id": pid, "doc_type": "public_law", "title": pkg.get("title", ""), "short_title": short_title, "pages": pages, "text": text, "url": f"https://www.govinfo.gov/app/details/{pid}", "pdf_url": pdf_url})
     new_df = pd.DataFrame(new_rows)
     updated = pd.concat([new_df, existing_df], ignore_index=True) if len(new_df) else existing_df.copy()
     updated = updated.drop_duplicates(subset=["package_id"], keep="first")

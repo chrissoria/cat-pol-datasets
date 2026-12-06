@@ -75,8 +75,10 @@ BOARDS = {
     "shasta-county": {"host": "shastacounty", "name": "Shasta", "board": [3], "votes": False},
     # A city council (its tables go to chrissoria/ca-city-councils). Long Beach left Legistar in October 2023; its record
     # before that is read from there and kept as its `earlier` record, so pages are read here only from `since` on.
+    # Its item ids are given a `p` in front (2026-12-05): 447 of PrimeGov's numbers are also Legistar ids of the earlier
+    # record, and the published tables are joined on (city, item_id), which fanned 6,628 votes out to the wrong items.
     "long-beach-council": {"host": "longbeach", "name": "Long Beach", "board": [1], "since": "2023-10-20", "city": True,
-                           "minutes_after": True},
+                           "minutes_after": True, "ids": "p"},
 }
 
 ITEM_COLUMNS = council_tables.COLUMNS["items"] + ["item_id", "meeting_id", "section", "action_on", "number", "attachments"]
@@ -291,6 +293,28 @@ _NUMBER = re.compile(r"^(\d{1,3}[a-z]?\.|\(?[A-Za-z0-9]{1,3}\)|[A-Z]\.)\s+(?=\S)
 _ONLY_NUMBER = re.compile(r"^(ITEM [A-Z]{1,2}|\d{1,3}[a-z]?\.?|\(?[A-Za-z0-9]{1,3}\)|[A-Z]\.)$")  # a line that is a number and no more
 _RUNS_ON = re.compile(r"(?:\b(?:a|an|and|by|for|in|of|on|or|the|to|with)|[,&])$", re.I)  # a first line broken off mid-phrase
 _ENACTED = re.compile(r"\b(?:Resolution|Ordinance)\s+No\.?\s*:?\s*([A-Z]{0,5}\s?\d[\w-]*)", re.I)
+# A line that is a file's number and nothing more, as Long Beach's items open: `25-55694`, `24-54738-01`.
+_FILE = re.compile(r"\d{2}-\d{4,6}(?:-\d{1,2})?")
+
+
+def numbered(lines, number=""):
+    """A line's number, its file's number, its title (its first line of words) and the rest of what the agenda says of it.
+
+    An agenda brought over from an older system has the number in the words, or as a line of its own before them.
+    Long Beach's items open with their file's number on a line of its own; until 2026-12-05 that line was taken as the
+    title (8,557 of 9,066 items since 2024 were titled `25-55694`, the title itself left in `description`).
+    """
+    said = [line for line in lines if line]
+    if not number and len(said) > 1 and _ONLY_NUMBER.match(said[0]):
+        number, said = said[0], said[1:]
+    elif not number and said and _NUMBER.match(said[0]):
+        number, said = _NUMBER.match(said[0])[1], [_NUMBER.sub("", said[0])] + said[1:]
+    file = ""
+    if len(said) > 1 and _FILE.fullmatch(said[0]):
+        file, said = said[0], said[1:]
+    while len(said) > 1 and _RUNS_ON.search(said[0]):  # `INVOCATION AND`, then `PLEDGE OF ALLEGIANCE` on the next line
+        said = [f"{said[0]} {said[1]}"] + said[2:]
+    return number.rstrip("."), file, said[0] if said else "", "\n".join(said[1:])
 
 
 def papers_of(key, tag):
@@ -310,20 +334,7 @@ def lines_of(key, page):
     """
     soup = BeautifulSoup(_INLINE_PICTURE.sub('src=""', page), "html.parser")
     marked = lambda tag: tag.has_attr("data-sectionid") or tag.has_attr("data-itemid")
-
-    def numbered(lines, number=""):
-        """A line's number, its title (its first line of words) and the rest of what the agenda says of it.
-
-        An agenda brought over from an older system has the number in the words, or as a line of its own before them.
-        """
-        said = [line for line in lines if line]
-        if not number and len(said) > 1 and _ONLY_NUMBER.match(said[0]):
-            number, said = said[0], said[1:]
-        elif not number and said and _NUMBER.match(said[0]):
-            number, said = _NUMBER.match(said[0])[1], [_NUMBER.sub("", said[0])] + said[1:]
-        while len(said) > 1 and _RUNS_ON.search(said[0]):  # `INVOCATION AND`, then `PLEDGE OF ALLEGIANCE` on the next line
-            said = [f"{said[0]} {said[1]}"] + said[2:]
-        return number.rstrip("."), said[0] if said else "", "\n".join(said[1:])
+    mark = BOARDS[key].get("ids", "")  # what an item's number is given in front, where another system's ids share the table
 
     out = []
     for tag in soup.find_all(marked):
@@ -335,17 +346,17 @@ def lines_of(key, page):
         if tag.has_attr("data-itemid"):
             words = cells[-1] if cells else tag.find(id=f"AgendaItem_{tag['data-itemid']}") or tag
             cell = cells[0] if len(cells) > 1 else tag.find(class_="number-cell")
-            number, title, description = numbered(lines_in(words, lambda child: child is cell),
-                                                  clean(cell.get_text(" ")) if cell is not None else "")
+            number, file, title, description = numbered(lines_in(words, lambda child: child is cell),
+                                                        clean(cell.get_text(" ")) if cell is not None else "")
             section = tag.find_parent(attrs={"data-sectionid": True})
-            line = {"id": str(tag["data-itemid"]), "heading": False,
+            line = {"id": f"{mark}{tag['data-itemid']}", "heading": False, "file": file,
                     "minutes": lines_in(tag, lambda child: child is words or child is cell) if words is not tag else [],
                     "section": f"s{section['data-sectionid']}" if section is not None else None,
                     "attachments": papers_of(key, tag)}
         else:
             head = tag.find("tr", class_="section-row") or tag
-            number, title, description = numbered(lines_in(head, marked))
-            line = {"id": f"s{tag['data-sectionid']}", "heading": True,
+            number, file, title, description = numbered(lines_in(head, marked))
+            line = {"id": f"s{tag['data-sectionid']}", "heading": True, "file": file,
                     "minutes": lines_in(tag, lambda child: child is head or marked(child)) if head is not tag else [],
                     "section": None, "attachments": "[]"}
         if title or description or any(line["minutes"]):  # a line that says nothing is a gap in the page, not a line
@@ -357,7 +368,7 @@ def lines_of(key, page):
         current = None
         for tag in soup.find_all("table"):
             if marked(tag):
-                current = by_id.get(f"s{tag['data-sectionid']}" if tag.has_attr("data-sectionid") else str(tag["data-itemid"]))
+                current = by_id.get(f"s{tag['data-sectionid']}" if tag.has_attr("data-sectionid") else f"{mark}{tag['data-itemid']}")
                 continue
             if current is None or tag.find_parent("table") is not None or tag.find(marked) is not None:
                 continue  # only the outermost table of a block, so nothing is taken twice
@@ -511,7 +522,7 @@ def read_meeting(key, meeting):
         item_id, matter_id = line["id"], "" if line["heading"] else line["id"]
         motions = motions_in(line["minutes"])
         for number, motion in enumerate(motions, 1):
-            votes.extend({"item_id": item_id, "meeting_id": meeting_id, "date": date, "matter_id": matter_id, "matter_file": "",
+            votes.extend({"item_id": item_id, "meeting_id": meeting_id, "date": date, "matter_id": matter_id, "matter_file": line["file"],
                           "member": name, "vote": word, "motion": number, "motion_text": motion["action"]}
                          for name, word in motion["votes"])
         last = motions[-1] if motions else {"mover": "", "seconder": "", "action": "", "tally": "", "result": "", "votes": []}
@@ -519,7 +530,7 @@ def read_meeting(key, meeting):
         enacted = _ENACTED.search(f"{line['title']}\n{line['description']}")
         agenda.append({
             "item_id": item_id, "meeting_id": meeting_id, "date": date, "body": body,
-            "agenda_number": line["number"], "sequence": sequence, "matter_id": matter_id, "matter_file": "",
+            "agenda_number": line["number"], "sequence": sequence, "matter_id": matter_id, "matter_file": line["file"],
             "title": line["title"], "action": last["action"], "result": last["result"],
             "mover": last["mover"], "seconder": last["seconder"],
             "ayes": cast.count(council_tables.AYE), "noes": cast.count(council_tables.NO),
@@ -605,6 +616,44 @@ def members_table(votes, meetings, board):
     return out.sort_values(["first_vote", "name"]).reset_index(drop=True)
 
 
+def mended(key, agenda, votes):
+    """Lines and votes held from runs before 2026-12-05, put in the form a reading now gives them. Only the meetings of
+    the last weeks are read again, so what was read before is mended here or it would stay as it was.
+
+    An item whose title is its file's number (Long Beach) has the number moved to `matter_file`, and the words after it
+    as its title; an item's id takes the board's mark (`ids`). Both are done to what is already mended without change.
+    """
+    agenda, votes = agenda.copy(), votes.copy()
+    title, description = agenda["title"].fillna(""), agenda["description"].fillna("")
+    stale = title.str.fullmatch(_FILE.pattern) & (description != "") & ~agenda["heading"].fillna(False).astype(bool)
+    for at in agenda.index[stale]:
+        _, file, words, rest = numbered([title[at]] + description[at].split("\n"), "-")  # the number is read already
+        agenda.loc[at, ["matter_file", "title", "description", "doc_type"]] = [file, words, rest, county.doc_type_of(words)]
+    mark = BOARDS[key].get("ids", "")
+    if mark:
+        for table in (agenda, votes):
+            for column in ("item_id", "matter_id"):
+                values = table[column].fillna("").astype(str)
+                table[column] = values.where(~values.str.fullmatch(r"\d+"), mark + values)
+    files = agenda[agenda["matter_file"].fillna("") != ""].drop_duplicates(["meeting_id", "item_id"])
+    files = files.set_index(["meeting_id", "item_id"])["matter_file"]
+    if len(files) and len(votes):
+        found = pd.Series(list(zip(votes["meeting_id"], votes["item_id"])), index=votes.index).map(files)
+        votes["matter_file"] = found.fillna(votes["matter_file"].fillna(""))
+    return agenda, votes
+
+
+def the_boards_votes(key, votes, meetings):
+    """A county's votes at its board's own meetings only. The board's dataset is of its supervisors' votes; until
+    2026-12-05 Tulare's also held 72 votes of its Planning Commission. A city's council (Long Beach) keeps every body's,
+    as its earlier record in Legistar does. A vote at a meeting no longer listed is kept."""
+    board = BOARDS[key]
+    if board.get("city") or not len(votes):
+        return votes
+    other = set(meetings.loc[~meetings["committee_id"].isin({str(number) for number in board["board"]}), "meeting_id"])
+    return votes[~votes["meeting_id"].isin(other)].reset_index(drop=True)
+
+
 def joined(held, new):
     """Two tables of the same columns as one. An empty one adds nothing, and is left out so it cannot change a column's kind."""
     some = [table for table in (held, new) if len(table)]
@@ -626,6 +675,9 @@ def build(key, base, everything, out_dir, every=100):
         # to its earlier record): never start from it, or the two would be mixed in one table.
         log.info(f"{board['name']}: the tables held are not this reader's; starting afresh")
         agenda = votes = was = None
+    if agenda is not None and votes is not None:
+        agenda, votes = mended(key, agenda, votes)
+        votes = the_boards_votes(key, votes, meetings)
     before = 0 if votes is None else len(votes)
     if agenda is None or votes is None:
         agenda, votes = pd.DataFrame(columns=AGENDA_COLUMNS), pd.DataFrame(columns=VOTE_COLUMNS)
@@ -667,6 +719,7 @@ def build(key, base, everything, out_dir, every=100):
         if _refused:
             raise Refused(f"{', '.join(sorted(_refused))} refused; stopped with {read} meetings read, which are kept")
 
+    votes = the_boards_votes(key, votes, meetings)
     tables = council_tables.standard({
         "items": items_table(key, agenda, meetings), "meetings": meetings, "agenda_items": agenda, "votes": votes,
         "members": members_table(votes, meetings, {str(number) for number in board["board"]}),

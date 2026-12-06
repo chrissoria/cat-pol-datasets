@@ -297,8 +297,11 @@ def read_summary(html, meeting, roster):
             "not_voting": sum(vote not in ("AYE", "NO") for vote in cast.values()), "vote_text": cells[5],
         })
         for district, vote in sorted(cast.items()):
+            # A seat the results call vacant has no member, whoever the agenda printed for it (2026-12-05: 64 VACANT
+            # votes carried Todd Gloria's name after he had left, 2016-12-05).
             votes.append({"item_id": item_id, "meeting_id": meeting["meeting_id"], "date": meeting["date"], "matter_id": draft or item_id,
-                          "matter_file": draft or f"Item {number}", "member": seats.get(district, ""), "district": district, "vote": vote})
+                          "matter_file": draft or f"Item {number}", "member": "" if vote == "VACANT" else seats.get(district, ""),
+                          "district": district, "vote": vote})
     return entries, votes
 
 
@@ -441,6 +444,7 @@ def build(base, since, out_dir, limit=0):
     tables["meetings"] = tables["meetings"].sort_values(["date", "meeting_id"]).reset_index(drop=True)
     tables["agenda_items"] = tables["agenda_items"].sort_values(["date", "meeting_id", "sequence"]).reset_index(drop=True)
     tables["votes"] = tables["votes"].sort_values(["date", "meeting_id", "item_id", "district"]).reset_index(drop=True)
+    tables["votes"].loc[tables["votes"]["vote"] == "VACANT", "member"] = ""  # as read_summary now does, for meetings read before
     tables["items"] = items_table(tables["agenda_items"])
     tables["members"] = council_table(tables["rosters"], tables["votes"])
     if old["meetings"] is not None and len(tables["meetings"]) < len(old["meetings"]):

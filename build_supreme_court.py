@@ -233,6 +233,22 @@ def read_stata(path, columns=None):
         return reader.read(convert_categoricals=False, columns=columns), reader.value_labels()
 
 
+def unmangle(text):
+    """Text whose UTF-8 bytes were read as Latin-1, put right: a curly apostrophe stored as the three
+    characters U+00E2 U+0080 U+0099 becomes U+2019 again, and "MUÃ±OZ" becomes "MUÑOZ".
+
+    The database's files carry a few names and docket numbers this way (Dobbs v. Jackson Women's Health
+    Organization among them; found 2026-12-05). Text that is not mangled, "Muñoz" included, is returned as it is.
+    """
+    text = "" if text is None else str(text)
+    if not re.search(r"[\u00c2-\u00f4][\u0080-\u00bf]", text):
+        return text
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return text
+
+
 def worded(series, words):
     """Codes into words; a code with no word, or no code at all, becomes ""."""
     clean = {int(code): text.replace("Â¤", "§").replace("¤", "§").strip() for code, text in words.items()}
@@ -243,7 +259,8 @@ def scdb_cases(path):
     """The database's cases in this dataset's columns. Returns the table and {database id: case id}."""
     df, labels = read_stata(path)
     df = df.sort_values(["dateDecision", "caseId"]).reset_index(drop=True)
-    docket = df["docket"].fillna("").astype(str).str.strip()
+    # A docket number is written with a hyphen; three came through as a mangled en dash (2010's 11-5001).
+    docket = df["docket"].fillna("").astype(str).map(unmangle).str.replace("\u2013", "-").str.strip()
     ids, seen = [], {}
     for term, number, scdb_id in zip(df["term"], docket, df["caseId"]):
         base = f"{int(term)}-{slug(number)}" if number else f"scdb-{scdb_id}"
@@ -254,7 +271,7 @@ def scdb_cases(path):
         "id": ids,
         "term": df["term"].astype(int),
         "docket": docket,
-        "name": df["caseName"].fillna("").map(tidy_name),
+        "name": df["caseName"].fillna("").map(unmangle).map(tidy_name),
         "stage": "decided",
         "date_granted": "",
         "date_argued": df["dateArgument"].map(iso),
@@ -301,7 +318,7 @@ def tidy_name(name):
         elif re.fullmatch(r"(?:[a-z]\.)+,?", word) or word.rstrip(",.") in {"u.s", "usa", "llc", "nlrb", "ins", "fcc", "epa", "irs", "sec", "ftc", "icc", "ii", "iii", "iv"} or ("&" in word and len(word.rstrip(",.")) <= 5):  # AT&T
             words.append(word.upper())
         else:
-            word = re.sub(r"(^|[-(/])([a-z])", lambda m: m.group(1) + m.group(2).upper(), word)
+            word = re.sub(r"(^|[-\u2013(/])([a-z])", lambda m: m.group(1) + m.group(2).upper(), word)  # Williams–Yulee
             words.append(re.sub(r"^(Mc|[OD]')([a-z])", lambda m: m.group(1) + m.group(2).upper(), word))  # McCarthy, O'Connor
     return " ".join(words)
 
@@ -362,7 +379,10 @@ def justices_table(csv_path, scdb_names):
                 "nominated": iso(person.get(f"Nomination Date ({slot})")),
                 "confirmed": iso(person.get(f"Confirmation Date ({slot})")),
                 "senate_vote": person.get(f"Ayes/Nays ({slot})", ""),
-                "start": iso(person.get(f"Commission Date ({slot})")) or iso(person.get(f"Recess Appointment Date ({slot})")),
+                # A recess appointee sat, and voted, from the recess appointment: Warren from October 1953, not
+                # from his commission after confirmation in March 1954 (found 2026-12-05). So the earlier date.
+                "start": min((day for day in (iso(person.get(f"Commission Date ({slot})")),
+                                              iso(person.get(f"Recess Appointment Date ({slot})"))) if day), default=""),
                 "end": ended,
                 "how_ended": "Retirement" if retired else person.get(f"Termination ({slot})", ""),
                 "serving": not ended,

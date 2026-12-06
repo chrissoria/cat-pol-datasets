@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Build unified presidential speeches dataset: SOTU + Inaugurals + Opposition Responses.
+"""Build unified presidential speeches dataset from scratch: State of the Union addresses and inaugurals.
 
 Sources:
 - State of the Union: HuggingFace jsulz/state-of-the-union-addresses (1790-2024)
 - Inaugurals: American Presidency Project (1789-present)
-- Opposition SOTU Responses: American Presidency Project (2001-present)
+
+The build also searches the American Presidency Project for opposition responses to the State of the Union,
+but that search has never found one: the published dataset has none (checked 2026-12-05), and this docstring
+used to promise them. Speeches given since are added weekly by pull_presidential_speeches.py, which also
+adds the first-year addresses to a joint session of Congress.
 
 Usage:
     python scripts/build_presidential_speeches_dataset.py
@@ -32,9 +36,7 @@ from dotenv import load_dotenv
 CHECKPOINT_DIR = Path(__file__).parent / "checkpoints" / "presidential_speeches"
 UCSB_BASE = "https://www.presidency.ucsb.edu"
 
-HEADERS = {
-    "User-Agent": "cat-pol-dataset-builder/1.0 (academic research; chrissoria@berkeley.edu)",
-}
+HEADERS = {"User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)"}
 
 DATASET_COLUMNS = [
     "date",
@@ -64,7 +66,7 @@ def _strip_html(html: str) -> str:
 
 # Presidential party affiliations
 PRESIDENT_PARTIES = {
-    "George Washington": "None",
+    "George Washington": "Unaffiliated",  # he had no party; the word "None" stood here until 2026-12-05
     "John Adams": "Federalist",
     "Thomas Jefferson": "Democratic-Republican",
     "James Madison": "Democratic-Republican",
@@ -108,7 +110,46 @@ PRESIDENT_PARTIES = {
     "Donald Trump": "Republican",
     "Joe Biden": "Democratic",
     "Donald J. Trump": "Republican",
+    # The American Presidency Project's spellings, which both sources use (found blank 2026-12-05):
+    "William J. Clinton": "Democratic", "George Bush": "Republican", "Harry S Truman": "Democratic",
+    "Martin van Buren": "Democratic", "Joseph R. Biden, Jr.": "Democratic", "William Henry Harrison": "Whig",
+    "James A. Garfield": "Republican",
 }
+
+
+def speaker_name(name: str) -> str:
+    """One name per president: "Donald J. Trump (2nd Term)" and "Joseph R. Biden" were each a second name."""
+    name = re.sub(r"\s*\((?:1st|2nd) Term\)\s*$", "", (name or "").strip())
+    return {"Joseph R. Biden": "Joseph R. Biden, Jr."}.get(name, name)
+
+
+def without_empty_notes(text: str) -> str:
+    """Text without the "[ ]" left where the State of the Union source stripped an audience note ("[Laughter]").
+
+    "Six—[ ]—thank you" becomes "Six—thank you", "Ukraine—[ ]." becomes "Ukraine—.", and " [ ] " one space.
+    """
+    text = re.sub(r"—\[ *\]—", "—", text or "")
+
+    def drop(match):
+        before = match.string[match.start() - 1] if match.start() else "\n"
+        after = match.string[match.end()] if match.end() < len(match.string) else "\n"
+        attached = before in "—-" and not match.group(0)[0].isspace()  # "Ukraine—[ ]."
+        return "" if before == "\n" or after == "\n" or attached else " "
+
+    text = re.sub(r"[ \t]*\[ *\][ \t]*", drop, text)
+    return text.strip()
+
+
+def tidy_speeches(df: pd.DataFrame) -> pd.DataFrame:
+    """The table with one name per speaker, a party for every president, no "[ ]", notes on one line (2026-12-05)."""
+    df = df.copy()
+    df["speaker"] = df["speaker"].map(speaker_name)
+    party = df["party"].fillna("").replace({"None": ""})
+    df["party"] = party.where(party != "", df["speaker"].map(PRESIDENT_PARTIES).fillna(""))
+    # The Project's pages set a note on lines of its own ("[\nApplause\n]"); one line, as "[Applause]".
+    df["text"] = df["text"].map(without_empty_notes).str.replace(
+        r"\[\s*([^\[\]]*?)\s*\]", lambda m: "[" + " ".join(m.group(1).split()) + "]", regex=True)
+    return df
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +454,7 @@ def build_dataset() -> pd.DataFrame:
     if not response_df.empty:
         dfs.append(response_df)
 
-    df = pd.concat(dfs, ignore_index=True)
+    df = tidy_speeches(pd.concat(dfs, ignore_index=True))
     df = df.drop_duplicates(subset=["date", "speech_type", "speaker"], keep="first")
     df = df.sort_values("date", ascending=False).reset_index(drop=True)
 

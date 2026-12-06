@@ -53,6 +53,10 @@ PLAIN_ROLE = re.compile(r"(district\s+\S+\s+)?(member|councilmember|council memb
 # One letter for each way a member's vote is recorded; "-" where the record has none for them.
 VOTE_LETTERS = {"AYE": "A", "NO": "N", "ABSENT": "X", "NOT PRESENT": "X", "EXCUSED": "X", "RECUSED": "R", "ABSTAIN": "S", "ABSTAINED": "S",
                 "NON-VOTING": "V"}
+# Other spellings of the same ways, which the file's legend does not list (it names each letter once, as above). Until
+# 2026-12-05 these showed as "-", no record: 222 RECUSAL in Sacramento, 142 RECUSE, and AWAY and LATE. The kinds are those
+# the one dataset gives them (build_ca_county_boards.VOTE_KINDS).
+SPELLINGS = {"RECUSAL": "R", "RECUSE": "R", "DISQUALIFIED": "R", "AWAY": "X", "LATE": "X", "ABSTENTION": "S", "PRESENT": "S"}
 RESULT_LETTERS = {"Pass": "P", "Fail": "F"}
 
 
@@ -121,16 +125,49 @@ def members_of(table, surnames=None, today=None):
     return sorted(people, key=lambda person: (not person["serving"], person["seat"] or 0, person["start"]))
 
 
-def votes_by_item(votes, members):
-    """For each agenda entry, one letter per member."""
+def letter_of(vote):
+    return VOTE_LETTERS.get(vote) or SPELLINGS.get(vote, "-")
+
+
+def entry_key(table, by_meeting):
+    """How a vote finds its agenda entry: by meeting and item where both tables say the meeting (an item's id is not
+    always unique across meetings: Alpine, Inyo, Long Beach's two systems), else by item."""
+    return list(zip(table["meeting_id"], table["item_id"])) if by_meeting else list(table["item_id"])
+
+
+def votes_by_item(votes, members, agenda=None):
+    """For each agenda entry, one letter per member, all from one motion.
+
+    Until 2026-12-05 each member's last row won, so on an item voted on more than once a member could show one motion's
+    vote beside another's tally (San Luis Obispo 1026-C-3: NO on the first motion, AYE on the second; the room showed A).
+    Now the letters are of one motion: the one whose ayes and noes are the entry's own, or if none or several are, the last.
+    """
     seat = {member["name"]: index for index, member in enumerate(members)}
+    by_meeting = agenda is not None and "meeting_id" in votes.columns and "meeting_id" in agenda.columns
+    keys = entry_key(votes, by_meeting)
+    motions = votes["motion"] if "motion" in votes.columns else pd.Series(0, index=votes.index)
+    order = lambda motion: (0, int(motion)) if str(motion).strip().lstrip("-").isdigit() else (-1, 0)
+    rows = {}
+    for key, motion, name, vote in zip(keys, motions, votes["member"], votes["vote"]):
+        rows.setdefault(key, {}).setdefault(order(motion), []).append((name, vote))
+    tally = {}
+    if agenda is not None and {"ayes", "noes"} <= set(agenda.columns):
+        for key, ayes, noes in zip(entry_key(agenda, by_meeting), agenda["ayes"], agenda["noes"]):
+            tally[key] = (whole(ayes), whole(noes))
     cast = {}
-    for item_id, name, vote in zip(votes["item_id"], votes["member"], votes["vote"]):
-        if name not in seat:
-            continue
-        letters = cast.setdefault(item_id, ["-"] * len(members))
-        letters[seat[name]] = VOTE_LETTERS.get(vote, "-")
-    return {item_id: "".join(letters) for item_id, letters in cast.items()}
+    for key, by_motion in rows.items():
+        chosen = sorted(by_motion)
+        if len(chosen) > 1 and key in tally:
+            same = [motion for motion in chosen if (sum(vote == "AYE" for _, vote in by_motion[motion]),
+                                                    sum(vote == "NO" for _, vote in by_motion[motion])) == tally[key]]
+            chosen = same if len(same) == 1 else chosen
+        letters, seen = ["-"] * len(members), False
+        for name, vote in by_motion[chosen[-1]]:
+            if name in seat:
+                letters[seat[name]], seen = letter_of(vote), True
+        if seen:
+            cast[key] = "".join(letters)
+    return cast
 
 
 def plain(table):
@@ -169,7 +206,7 @@ def build(tables, today=None, surnames=None, start="", titles=0):
     agenda = agenda[agenda["meeting_id"].isin(meeting_at)].copy()
     agenda["meeting"] = agenda["meeting_id"].map(meeting_at)
     agenda = agenda.sort_values(["meeting", "sequence"]).reset_index(drop=True)
-    cast = votes_by_item(votes, members)
+    cast = votes_by_item(votes, members, agenda)
 
     # The lists of names are made once the rows are in their final order, since each row keeps its place in them.
     kinds, kind = listed(items["doc_type"])
@@ -227,20 +264,61 @@ def build(tables, today=None, surnames=None, start="", titles=0):
             "result": [RESULT_LETTERS.get(value, "") for value in agenda["result"]],
             "ayes": [whole(n) for n in agenda["ayes"]],
             "noes": [whole(n) for n in agenda["noes"]],
-            "votes": [cast.get(item_id, "") for item_id in agenda["item_id"]],
+            "votes": [cast.get(key, "") for key in entry_key(agenda, "meeting_id" in votes.columns and "meeting_id" in agenda.columns)],
         },
     }
 
 
-def read_tables(body, folder=None):
-    """A body's tables as last written here, or as published. Its table of members is given the one name, "members"."""
+def entry_of(key):
+    """How the one dataset of county boards or of city councils keeps a body (its earlier record, the bodies that are the
+    board, votes held back), or None for a body in neither (San Diego County, in a dataset of its own)."""
+    if not key:
+        return None
+    import build_ca_city_councils as cities
+    import build_ca_county_boards as boards
+    return {**boards.COUNTIES, **cities.CITIES}.get(key)
+
+
+def as_published(tables, entry, earlier=None):
+    """A body's own tables (raw/<place>/) made what its dataset publishes from them (build_ca_county_boards.build_county).
+
+    Until 2026-12-05 a room was made from the reader's own tables as they were, so Long Beach's left out its earlier record
+    (Legistar, 2004 to 2023: 98.6% of its votes), Monterey's and Solano's held every body of the county where the dataset
+    has the Board's meetings only, and a room's votes were not held back where the dataset's are.
+    """
+    import build_ca_county_boards as boards
+    own = dict(tables)
+    if entry.get("earlier"):
+        if earlier is None:
+            raise FileNotFoundError("the body has an earlier record and its tables were not found")
+        own = boards.with_earlier(own, earlier, entry["earlier"])
+    if entry.get("bodies"):
+        own = boards.the_board(own, entry["bodies"])
+    if entry.get("hold_votes"):
+        own = boards.without_votes(own)
+    return own
+
+
+def read_tables(body, folder=None, key=None):
+    """A body's tables as last written here, or as published, made what its dataset publishes. Its table of members is
+    given the one name, "members". A body with an earlier record has that record's tables in earlier/ beside its own (as
+    published), or in the folder its entry names (here)."""
     files = {**{name: name for name in TABLES}, "members": body["members"]}
+    entry = entry_of(key)
+    later = bool(entry and entry.get("earlier"))
     if folder:
-        return {name: pd.read_parquet(Path(folder) / f"{file}.parquet") for name, file in files.items()}
-    from huggingface_hub import hf_hub_download
-    where = body.get("tables", "data")  # a county board's are under raw/<county>/ in the one dataset of county boards
-    return {name: pd.read_parquet(hf_hub_download(body["repo"], f"{where}/{file}.parquet", repo_type="dataset", token=bills.HF_TOKEN))
-            for name, file in files.items()}
+        own = {name: pd.read_parquet(Path(folder) / f"{file}.parquet") for name, file in files.items()}
+        place = Path(folder) / "earlier"
+        if later and not place.is_dir():
+            place = bills.SCRIPT_DIR / entry["earlier"]["folder"].format(key=key)
+        earlier = {name: pd.read_parquet(place / f"{name}.parquet") for name in files} if later else None
+    else:
+        from huggingface_hub import hf_hub_download
+        where = body.get("tables", "data")  # a county board's are under raw/<county>/ in the one dataset of county boards
+        fetch = lambda path: pd.read_parquet(hf_hub_download(body["repo"], path, repo_type="dataset", token=bills.HF_TOKEN))
+        own = {name: fetch(f"{where}/{file}.parquet") for name, file in files.items()}
+        earlier = {name: fetch(f"{where}/earlier/{name}.parquet") for name in files} if later else None
+    return as_published(own, entry, earlier) if entry else own
 
 
 def write(snapshot, out_dir):
@@ -262,16 +340,29 @@ def upload(path, repo, file=FILE):
     return True
 
 
-def stale_bodies(repo):
+def repo_files(repo):
+    from huggingface_hub import HfApi
+    return {f.path: f.last_commit.date for f in HfApi(token=bills.HF_TOKEN).list_repo_tree(
+        repo, repo_type="dataset", recursive=True, expand=True) if hasattr(f, "size") and f.last_commit}
+
+
+def orphan_rooms(repo, files=None):
+    """Room files of a dataset that no body's entry in bodies.json names: nothing rebuilds them, so they stand as they were.
+    Amador's (2026-10-13) still shows per-member votes the dataset has held back since 2026-10-14. Named, never deleted
+    here: taking a published file down is for its owner to do."""
+    files = files if files is not None else repo_files(repo)
+    named = {body.get("file", FILE) for body in BODIES.values() if body["repo"] == repo}
+    return sorted(path for path in files if path.startswith("world/") and path.endswith("/chamber.json.gz") and path not in named)
+
+
+def stale_bodies(repo, files=None):
     """The bodies of a dataset whose room file is older than their tables there, or missing.
 
     The daily county and city runs publish each body's tables under raw/<place>/ but, before
     2026-12-03, only San Diego's builders rebuilt a room afterwards: the other rooms of
     ca-county-boards and ca-city-councils stood at 2026-10-13/14 while their tables moved on.
     """
-    from huggingface_hub import HfApi
-    files = {f.path: f.last_commit.date for f in HfApi(token=bills.HF_TOKEN).list_repo_tree(
-        repo, repo_type="dataset", recursive=True, expand=True) if hasattr(f, "size") and f.last_commit}
+    files = files if files is not None else repo_files(repo)
     stale = []
     for key, body in BODIES.items():
         if body["repo"] != repo or not body.get("tables", "").startswith("raw/"):
@@ -284,11 +375,16 @@ def stale_bodies(repo):
 
 
 def refresh(repo):
-    """Rebuild every room of `repo` that is behind its tables. A body that fails is logged and the rest go on."""
-    stale = stale_bodies(repo)
+    """Rebuild every room of `repo` that is behind its tables. A body that fails is logged and the rest go on. A room file
+    no body names is reported, not touched."""
+    files = repo_files(repo)
+    stale = stale_bodies(repo, files)
     failed = [key for key in stale if main(["--body", key]) != 0]
+    orphans = orphan_rooms(repo, files)
+    if orphans:
+        log.warning(f"Room files no body in bodies.json names, left as they are: {', '.join(orphans)}")
     log.info(f"RESULT: chamber-files repo={repo} stale={len(stale)} rebuilt={len(stale) - len(failed)} "
-             f"failed={','.join(failed) or 'none'}")
+             f"failed={','.join(failed) or 'none'} orphans={','.join(orphans) or 'none'}")
     return 1 if failed else 0
 
 
@@ -303,7 +399,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     body = BODIES[args.body]
     try:
-        snapshot = build(read_tables(body, args.tables), surnames=body["surnames"], start=body.get("from", ""), titles=body.get("titles", 0))
+        snapshot = build(read_tables(body, args.tables, args.body), surnames=body["surnames"], start=body.get("from", ""),
+                         titles=body.get("titles", 0))
     except Exception as e:
         log.error(f"Chamber file not built: {type(e).__name__}: {e}")
         return 1

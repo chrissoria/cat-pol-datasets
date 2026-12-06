@@ -133,7 +133,10 @@ meeting with no `document` has no page, only files, and has no lines here.
 
 `member` and `vote`, for each motion: `motion` numbers the motions on a line
 and `motion_text` is its words. A vote is `AYE`, `NO`, or the minutes' own
-word in capitals: `ABSENT`, `ABSTAIN`, `RECUSED`.
+word in capitals: `ABSENT`, `ABSTAIN`, `RECUSED`. Only votes at the Board's
+own meetings are here (from 2026-12-05; Tulare's had held 72 of its Planning
+Commission's); the County's other bodies keep their meetings and agenda lines
+in the other tables.
 
 ### members
 

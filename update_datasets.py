@@ -54,6 +54,18 @@ ALL_CITIES = [
     "la", "clovis", "nb", "sdco", "fed", "eo", "speeches", "ts",
 ]
 
+# Steps kept out of every run, with why. Each is listed as RETIRED in the summary and does not change the exit
+# code. Decided 2026-12-05 after the audit of that day found each reported "Up to date" every week for a
+# source that could no longer update it; the step and its dataset are left as they are until a source is chosen.
+RETIRED = {
+    "lb": ("Long Beach", "left Legistar in October 2023 for PrimeGov; long-beach-ordinances ends 2023-10-20 "
+                         "(the council's record since is in ca-city-councils, read by build_primegov_board.py)"),
+    "clovis": ("Clovis", "the published table is a list of ordinance dispositions built 2026-10-13 by a script not "
+                         "in this repository; pull_codepublishing_city.py writes code sections, and Code Publishing "
+                         "now sends the code to eCode360"),
+    "nb": ("Newport Beach", "as Clovis: the published table is an ordinance list this puller cannot update"),
+}
+
 
 def setup_logging():
     return build_logger(LOG_DIR, logger_name="dataset_updater")
@@ -149,10 +161,16 @@ def main() -> None:
     log.info(f"Dataset updater starting at {datetime.now(timezone.utc).isoformat()}")
 
     results: dict[str, int] = {}
+    retired: dict[str, str] = {}
     cities = ALL_CITIES if args.city == "all" else [args.city]
     cities = [city for city in cities if city not in args.exclude]
 
     for city in cities:
+        if city in RETIRED:
+            name, why = RETIRED[city]
+            log.warning(f"[{name}] Not run, retired: {why}")
+            retired[name] = why
+            continue
         # One source's failure (an upload timeout, a site down) must not stop the rest: on 2026-11-29
         # a Salinas push timed out and every source after it went unread.
         try:
@@ -188,9 +206,13 @@ def main() -> None:
             results[city] = 1
 
     log.info("=" * 60)
+    # A step that returns anything but 0 failed (a None from a step that forgot to return counts as failed).
+    results = {city: rc if isinstance(rc, int) else 1 for city, rc in results.items()}
     for city, rc in results.items():
         status = "OK" if rc == 0 else f"FAILED ({rc})"
         log.info(f"  {city}: {status}")
+    for name in retired:
+        log.info(f"  {name}: RETIRED (not run)")
     log.info("All updates complete.")
 
     if not args.dry_run:

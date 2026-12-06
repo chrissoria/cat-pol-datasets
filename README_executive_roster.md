@@ -17,8 +17,9 @@ Two sources, told apart by the `source` column.
   confirmed by the Senate, so they come from
   [Wikidata](https://www.wikidata.org/), which is edited by volunteers. Only a
   fixed list of posts is read, only for real people who are U.S. citizens, and
-  only where a start date within the current presidency is recorded. Treat
-  these rows as less authoritative, and expect some posts to be missing.
+  only where a start date within the current presidency is recorded. Terms
+  that have ended are kept as former holders. Treat these rows as less
+  authoritative, and expect some posts to be missing.
 
 ## Columns
 
@@ -29,9 +30,9 @@ Two sources, told apart by the `source` column.
 | `group` | "Cabinet", "Cabinet-level" or "White House". |
 | `department_code` | For a cabinet secretary, a short code for the department (`state`, `treasury`, `defense`, `justice`, …). |
 | `organization` | The department or office, as the Senate record names it. |
-| `status` | "serving", "former" (replaced by someone confirmed later) or "nominated" (not yet confirmed). |
+| `status` | "serving", "former" or "nominated" (not yet confirmed). A former cabinet holder was replaced by someone confirmed later; a former White House holder has an end date in Wikidata, or was followed in the post (see `end_date`). |
 | `start_date` | The day the Senate confirmed the person, or the start date Wikidata records. |
-| `end_date` | For a former holder, the day the successor was confirmed. The person may have left earlier. |
+| `end_date` | For a former cabinet holder, the day the successor was confirmed; the person may have left earlier. For a former White House holder, the end date Wikidata records (empty if Wikidata records only that the term ended), or, where it records none, the day the next holder of the post began, or for a deputy chief of staff who became chief of staff, the day that began. |
 | `confirmation_vote` | Yeas and nays, such as "52-48", or "voice vote". |
 | `nomination` | The nomination's number in the Senate, such as PN11-8. |
 | `nomination_url` | Its page on Congress.gov. |
@@ -42,11 +43,15 @@ Two sources, told apart by the `source` column.
 
 ## Things to know
 
-- Neither source records an **acting** official. A post whose holder has left
-  shows the last confirmed person until a successor is confirmed.
-- A resignation or dismissal appears only when a successor is confirmed, so
-  `end_date` is the latest the person can have left, not the day they did.
-- Someone can hold two posts and so appear twice.
+- Neither source records an **acting** official. A cabinet post whose holder
+  has left shows the last confirmed person until a successor is confirmed.
+- A cabinet resignation or dismissal appears only when a successor is
+  confirmed, so `end_date` is the latest the person can have left, not the day
+  they did. White House departures come from Wikidata's end dates, as current
+  as its volunteers keep them.
+- Someone can hold two posts and so appear twice. Before 2026-12-05 the White
+  House rows held only terms with no end date, so people who had left were
+  missing and a deputy chief of staff who moved up was listed in both posts.
 - The White House list is a best effort and is not complete.
 
 ## Updates

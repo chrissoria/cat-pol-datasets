@@ -155,7 +155,7 @@ Justice has two rows with the same `justice_id`.
 | `appointed_by`, `appointing_party` | The president who made the appointment, and that president's party. |
 | `nominated`, `confirmed` | Dates (YYYY-MM-DD). |
 | `senate_vote` | The confirmation vote as ayes/nays, where there was a roll call. |
-| `start`, `end` | The commission date, and the day service ended; `end` is empty for a sitting justice. A justice who retired is counted as leaving on the day they took senior status. |
+| `start`, `end` | The commission date, or for a recess appointee (Warren, Brennan, Stewart and nine before 1900) the earlier recess appointment, from which they sat; and the day service ended. `end` is empty for a sitting justice. A justice who retired is counted as leaving on the day they took senior status. |
 | `how_ended` | Death, retirement, resignation, or appointment to another position. |
 | `serving` | True for the nine sitting justices. |
 | `born`, `died` | Years. |

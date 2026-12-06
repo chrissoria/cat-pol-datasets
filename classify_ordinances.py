@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from lib.hf_utils import get_hf_api_key, load_hf_dataset, push_hf_dataset
+from lib.hf_utils import get_hf_api_key, push_hf_dataset
 from lib.logging_utils import setup_logging
 
 CLASSIFY_CATEGORIES = [
@@ -70,7 +70,11 @@ def classify_updated_ordinances(
     for city_key, config in city_configs.items():
         tag = f"[Classify-{config['label']}]"
         try:
-            existing_df = load_hf_dataset(config["repo"], config["cache"], log)
+            # Not the local cache whatever its age (found 2026-12-05): a table repaired and published from elsewhere
+            # would be pushed back over with its old rows and these labels. load_published reads the published one
+            # when a commit is newer than the cache.
+            from publish_dataset import load_published
+            existing_df = load_published(config["repo"], config["cache"], log)
             if existing_df.empty:
                 continue
 

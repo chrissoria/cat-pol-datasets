@@ -40,7 +40,7 @@ CHECKPOINT_DIR = Path(__file__).parent / "checkpoints" / "la"
 SEARCH_URL = "https://cityclerk.lacity.org/lacityclerkconnect/index.cfm"
 
 HEADERS = {
-    "User-Agent": "cat-pol-dataset-builder/1.0 (academic research; chrissoria@berkeley.edu)",
+    "User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)",  # the project's named agent (CLAUDE.md, hosts rule)
 }
 
 DATASET_COLUMNS = [

@@ -33,7 +33,7 @@ CHECKPOINT_DIR = Path(__file__).parent / "checkpoints"
 BASE_URL = "https://www.codepublishing.com"
 
 HEADERS = {
-    "User-Agent": "cat-pol-dataset-builder/1.0 (academic research; chrissoria@berkeley.edu)",
+    "User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)",  # the project's named agent (CLAUDE.md, hosts rule)
 }
 
 # City configurations: slug → (state, code_prefix, hf_repo, display_name)

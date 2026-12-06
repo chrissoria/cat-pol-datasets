@@ -13,9 +13,11 @@ Two ways to run it:
 
     python build_berkeley.py
         Reads the Clerk's list of ordinances (three requests), gives each
-        ordinance in the dataset the day the Clerk has for it, adds the
-        ordinances passed since the dataset's newest, and publishes if
-        anything changed.
+        ordinance in the dataset the day the Clerk has for it, adds every
+        ordinance the Clerk lists that the dataset does not have (not only
+        those newer than its newest: 2026-12-05), and publishes if anything
+        changed. It fails if more than a few listed ordinances are still not
+        in the table afterwards.
 
     python build_berkeley.py --texts
         Reads each ordinance's document. They are scans with no text of their
@@ -34,7 +36,11 @@ Two ways to run it:
 A row is matched to the Clerk's list by its number: "Ord. 7999-NS" is the
 Clerk's 7999. Ordinances of the old series ("Ord. 603", "Ord. 12-A") and the
 first nine hundred of the new are not in the Clerk's list and are left as they
-were. So is any number the Clerk lists twice.
+were. A number the Clerk lists twice (an exhibit filed under it, two copies)
+is dated where its listings in the row's year agree on a day, and added, if
+missing, with the day (or else the year) they agree on. The Clerk gives no
+effective date and no lasting address for a document (its ids change with
+each search), so an added row has neither.
 
 OCR needs `tesseract`, `pdfplumber` and `pypdfium2`, as build_san_diego.py does.
 """
@@ -129,33 +135,75 @@ def number_of(ordinance_number):
     return found[1] if found else ""
 
 
+MAX_ADDED = 250  # more new ordinances than this in one run means the numbers no longer match, not a busy month
+LEFT_OUT = 5  # listed by the Clerk and still not in the table after a run: more than this fails the step
+
+
+def day_of_twice(listings, year=None):
+    """The day of a number the Clerk lists more than once (an exhibit filed under it, two copies): the day its listings
+    agree on, of those in `year` if given; failing that the year they agree on; failing that ""."""
+    if year is not None:
+        listings = listings[listings["date"].str[:4] == str(year)]
+    days = set(listings["date"])
+    if len(days) == 1:
+        return days.pop()
+    years = {day[:4] for day in days}
+    return years.pop() if len(years) == 1 else ""
+
+
 def add_listed(dataset, listing):
-    """The dataset with the Clerk's day on each ordinance it lists once, and the ordinances passed since the newest here."""
-    listing = listing[(listing["number"] != "") & (listing["date"] != "")]
+    """The dataset with the Clerk's day on each ordinance it lists, and every ordinance it lists that is not here.
+
+    Until 2026-12-05 only numbers above the newest here were added, so once 7995-NS was in, the ordinances the Clerk lists
+    between 7846 and 7998 (2023 to 2025) never could be, and each daily run said so only as `listed_not_here=152` in its
+    RESULT line. Now every number listed and missing is added, wherever it falls.
+    """
+    listing = listing[listing["number"].str.fullmatch(r"[1-9]\d*") & (listing["date"] != "")]  # "0" is no number
     once = listing.drop_duplicates("number", keep=False).set_index("number")
+    twice = listing[listing["number"].duplicated(keep=False)]
     out = dataset.copy()
     numbers = out["ordinance_number"].map(number_of)
     known = numbers.isin(once.index)
     dated = numbers[known].map(once["date"])
-    changed = int((out.loc[known, "date"] != dated).sum())
-    out.loc[known, "date"] = dated
-    out.loc[known, "year"] = dated.str[:4].astype(int)
+    # A number listed twice dates its row only where the listings in the row's own year agree on a day (6478-NS: the
+    # ordinance and its exhibit, both 1999-02-16; 7320-NS: 2013-12-17, not the 2014 document under the same number).
+    for at in numbers.index[numbers.isin(set(twice["number"]))]:
+        day = day_of_twice(twice[twice["number"] == numbers[at]], out.at[at, "year"])
+        if len(day) == 10:
+            dated[at] = day
+            known[at] = True
+    changed = int((out.loc[dated.index, "date"] != dated).sum())
+    out.loc[dated.index, "date"] = dated
+    out.loc[dated.index, "year"] = dated.str[:4].astype(int)
 
     newest = max([int(n) for n in numbers if n] or [0])
-    new = once[[int(n) > newest for n in once.index]]
+    new = []
+    for number, listings in listing[~listing["number"].isin(set(numbers))].groupby("number", sort=False):
+        day = listings["date"].iloc[0] if len(listings) == 1 else day_of_twice(listings)
+        if not day:
+            continue  # listed in different years: which is the ordinance cannot be told from the list
+        # The title of the latest document under the number, the fuller where two of one day differ (7893-NS).
+        titles = sorted((date, len(title), title) for date, title in zip(listings["date"], listings["title"]) if title)
+        new.append({"number": number, "date": day, "title": titles[-1][2] if titles else ""})
+    new = pd.DataFrame(new, columns=["number", "date", "title"])
     rows = pd.DataFrame({
-        "date": new["date"], "ordinance_number": [f"Ord. {n}-NS" for n in new.index], "doc_type": "ordinance",
+        "date": new["date"], "ordinance_number": [f"Ord. {n}-NS" for n in new["number"]], "doc_type": "ordinance",
         "title": new["title"], "text": "", "disposition": "", "effective_date": "", "url": "",
         "year": new["date"].str[:4].astype(int),
-    }).reset_index(drop=True)
+    })
     for column in out.columns:
         if column not in rows.columns:
             rows[column] = None
-    rows = rows.sort_values("ordinance_number", ascending=False)
-    out = pd.concat([rows[out.columns], out], ignore_index=True) if len(rows) else out
-    older = len(set(once.index) - set(numbers)) - len(new)
-    return out, {"dated": int(known.sum()), "dates_changed": changed, "added": len(rows), "listed_not_here": older,
-                 "here_not_listed": int((~known).sum())}
+    if len(rows):
+        # Newest first, as the table is; one that fills a gap goes in among those of its year.
+        out = pd.concat([rows[out.columns], out], ignore_index=True)
+        order = out["ordinance_number"].map(number_of).map(lambda n: int(n) if n else -1)
+        out = out.assign(_n=order).sort_values(["year", "_n"], ascending=False, kind="stable").drop(columns="_n")
+        out = out.reset_index(drop=True)
+    after = set(out["ordinance_number"].map(number_of))
+    return out, {"dated": int(known.sum()), "dates_changed": changed, "added": len(rows),
+                 "added_below_newest": int((new["number"].astype(int) < newest).sum()),
+                 "listed_not_here": len(set(listing["number"]) - after), "here_not_listed": int((~known).sum())}
 
 
 def texts_kept(folder=None):
@@ -208,6 +256,12 @@ def build(dataset, listing, kept, with_texts=False):
         out = add_texts(out, kept)
     if len(out) < len(dataset):
         raise RuntimeError(f"only {len(out)} rows where there were {len(dataset)}; not publishing")
+    if counts["added"] > MAX_ADDED:
+        # The first run after the fix of 2026-12-05 adds 154; thousands would mean the numbers stopped matching
+        # ("Ord. 7999-NS" written another way) and every ordinance was about to go in twice.
+        raise RuntimeError(f"{counts['added']} ordinances to add, more than {MAX_ADDED}; not publishing")
+    if out["ordinance_number"].duplicated().any():
+        raise RuntimeError("an ordinance number would be in the table twice; not publishing")
     counts["with_text"] = int((out["text"].fillna("") != "").sum()) if "code_history" in out.columns else 0
     return out, counts
 
@@ -305,7 +359,14 @@ def main(argv=None):
     except Exception as e:
         log.error(f"Berkeley not built: {type(e).__name__}: {e}")
         return 1
-    pushed = False
+    if counts["added_below_newest"]:
+        log.warning(f"Berkeley: {counts['added_below_newest']} of the ordinances added are older than the newest here: "
+                    "the table had gaps")
+    if counts["listed_not_here"]:
+        # Since 2026-12-05 only a number the Clerk lists in two different years is left out. A few is the Clerk's slip;
+        # more is this step going wrong, and it fails rather than report success in a RESULT line no one reads.
+        log.warning(f"Berkeley: {counts['listed_not_here']} ordinances the Clerk lists are not in the table")
+    pushed, failed = False, counts["listed_not_here"] > LEFT_OUT
     if args.no_upload:
         pass
     elif table.equals(before):
@@ -315,11 +376,12 @@ def main(argv=None):
             pushed = publish(table)
         except Exception as e:
             log.error(f"Berkeley ordinances not uploaded: {type(e).__name__}: {e}")
+        failed = failed or not pushed
     log.info(f"RESULT: berkeley rows={len(table)} listed={len(listing)} dated={counts['dated']} "
-             f"dates_changed={counts['dates_changed']} added={counts['added']} listed_not_here={counts['listed_not_here']} "
-             f"here_not_listed={counts['here_not_listed']} with_text={counts['with_text']} newest={table['date'].max()} "
-             f"pushed={pushed}")
-    return 0
+             f"dates_changed={counts['dates_changed']} added={counts['added']} added_below_newest={counts['added_below_newest']} "
+             f"listed_not_here={counts['listed_not_here']} here_not_listed={counts['here_not_listed']} "
+             f"with_text={counts['with_text']} newest={table['date'].max()} pushed={pushed}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

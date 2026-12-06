@@ -411,6 +411,14 @@ def census_places(states, folder):
     for column, year in (("survey", ACS_YEAR), ("counted", 2020)):
         if column in table.columns:
             table.loc[table[column].eq(True), "population_year"] = year
+    # A community's county comes from the Bureau's place-by-county file, which still names Connecticut's eight old counties
+    # (09001 ...), while the estimates name its nine planning regions (09110 ...) since 2022. Found 2026-12-05: 184 Connecticut
+    # communities hung from a parent no row is. A county the table does not have is dropped, and the place hangs from its state.
+    if "county_id" in table.columns:
+        unknown = table["county_id"].notna() & ~table["county_id"].isin(set(table["place_id"]))
+        for column in ("county_id", "county_name", "counties"):
+            if column in table.columns:
+                table.loc[unknown, column] = None
     # What each place is part of: a city its county (the one most of its people live in), a county its state, a state the country.
     county = table["county_id"] if "county_id" in table.columns else pd.Series(None, index=table.index)
     table["parent_id"] = county.where(county.notna(), table["place_id"].str[:2])

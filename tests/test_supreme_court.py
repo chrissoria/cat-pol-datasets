@@ -296,3 +296,29 @@ def test_the_daily_run_carries_on_when_one_source_is_out_of_reach(monkeypatch):
     monkeypatch.setattr(sc, "refresh_live", lambda tables: 0)
     monkeypatch.setattr(sc, "refresh_dockets", refuse)
     assert sc.build_daily()[1] == {"oyez": "ok", "dockets": "unreachable"}
+
+
+def test_a_recess_appointee_starts_on_the_recess_appointment(tmp_path):
+    # Warren voted from October 1953; his commission after confirmation is dated March 1954 (found 2026-12-05).
+    path = judges_csv(tmp_path, [
+        {"Last Name": "Warren", "First Name": "Earl", "Court Name (1)": SCOTUS, "Appointment Title (1)": "Chief Justice",
+         "Recess Appointment Date (1)": "1953-10-02", "Confirmation Date (1)": "1954-03-01", "Commission Date (1)": "1954-03-20",
+         "Termination Date (1)": "1969-06-23", "Termination (1)": "Retirement"},
+        {"Last Name": "Roberts", "First Name": "John", "Middle Name": "Glover", "Suffix": "Jr.", "Court Name (1)": SCOTUS,
+         "Commission Date (1)": "2005-09-29"},
+    ])
+    table = sc.justices_table(path, ["EWarren", "JGRoberts"]).set_index("justice_id")
+    assert table.loc["EWarren", "start"] == "1953-10-02" and table.loc["EWarren", "confirmed"] == "1954-03-01"
+    assert table.loc["JGRoberts", "start"] == "2005-09-29"
+
+
+def test_names_and_dockets_read_as_latin_1_are_put_right():
+    # The database's file stores a few as UTF-8 bytes read as Latin-1 (Dobbs among them; found 2026-12-05).
+    mangled = "DOBBS v. JACKSON WOMEN’S HEALTH ORGANIZATION".encode("utf-8").decode("latin-1")
+    assert sc.unmangle(mangled) == "DOBBS v. JACKSON WOMEN’S HEALTH ORGANIZATION"
+    assert sc.tidy_name(sc.unmangle(mangled)) == "Dobbs v. Jackson Women’s Health Organization"
+    assert sc.unmangle("MUÑOZ".encode("utf-8").decode("latin-1")) == "MUÑOZ"
+    assert sc.unmangle("11–5001".encode("utf-8").decode("latin-1")) == "11–5001"
+    assert sc.unmangle("Department of State v. Muñoz") == "Department of State v. Muñoz"  # already right
+    assert sc.unmangle("R.C.R.A. (42 U.S.C. § 1983)") == "R.C.R.A. (42 U.S.C. § 1983)"
+    assert sc.tidy_name("WILLIAMS–YULEE v. THE FLORIDA BAR") == "Williams–Yulee v. the Florida Bar"

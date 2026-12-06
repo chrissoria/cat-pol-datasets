@@ -15,7 +15,9 @@ Each run:
      for an order that had no number yet when it was first collected, and fills
      in the Federal Register details of the ones already there (entries the
      Register lists without an order number, mostly corrections, are skipped);
-  4. fetches the text of the orders that are missing and adds them;
+  4. fetches the text of the orders that are missing and adds them; an order
+     whose text cannot be had is left for the next run, with a WARNING naming
+     it and a count (no_text=) in the RESULT line;
   5. publishes, unless the table would get shorter. A shorter table is never
      published: that is how the dataset was once cut from 10,780 rows to 101.
 
@@ -37,6 +39,7 @@ import pandas as pd
 import requests
 
 import build_federal_bills as bills
+from lib.logging_utils import redact
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +47,7 @@ HF_REPO = "chrissoria/executive-orders"
 CACHE_FILE = bills.SCRIPT_DIR / ".eo_cache.parquet"
 CARD_FILE = bills.SCRIPT_DIR / "README_executive_orders.md"
 API = "https://www.federalregister.gov/api/v1/documents.json"
-HEADERS = {"User-Agent": "cat-pol-dataset-builder/1.0 (academic research)"}
+HEADERS = {"User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)"}
 FIELDS = ["title", "document_number", "publication_date", "signing_date", "executive_order_number",
           "president", "html_url", "pdf_url", "body_html_url"]
 COLUMNS = [
@@ -61,7 +64,14 @@ PARTY = {
     "Donald J. Trump (2nd Term)": "Republican",
     # Spellings the one-time build left without a party:
     "Harry S Truman": "Democratic", "George Bush": "Republican", "Martin van Buren": "Democratic",
+    # Washington belonged to no party; the one-time build wrote the word "None" (found 2026-12-05).
+    "George Washington": "Unaffiliated",
 }
+# What the American Presidency Project shows in place of the text of an order that was never published:
+# "(this executive order was not published)", "[confidential - not published]", "Confidential". Such a row
+# keeps its url and gets an empty text, so text analysis does not read the notice as an order (2026-12-05).
+_UNPUBLISHED = re.compile(r"[\[(]?\s*(?:this executive order was not published|confidential(?:\s*-\s*not published)?"
+                          r"|not published)\.?\s*[\])]?\.?", re.I)
 
 
 def president_label(name, signed):
@@ -186,12 +196,17 @@ def read_published(path=None):
             df[column] = df[column].fillna("").astype(str).replace({"nan": ""})
     df["executive_order_number"] = df["executive_order_number"].map(number_of)
     df["source"] = df["source"].where(df["source"] != "", df["url"].str.contains("federalregister.gov").map({True: REGISTER, False: UCSB}))
+    df["party"] = df["party"].replace({"None": ""})
     df["party"] = df["party"].where(df["party"] != "", df["president"].map(PARTY).fillna(""))
+    df["text"] = df["text"].where(~df["text"].str.strip().str.fullmatch(_UNPUBLISHED), "")
     return df[COLUMNS]
 
 
 def merge(existing, listing, fetch_text=True):
-    """Add the Federal Register's orders to the table. Returns (table, new rows, rows filled in)."""
+    """Add the Federal Register's orders to the table.
+
+    Returns (table, new rows, rows filled in, numbers of new orders left out for want of text).
+    """
     table = existing.to_dict("records")
     by_number = {row["executive_order_number"]: row for row in table if row["executive_order_number"] and row["date"] >= "1993"}
     by_document = {row["document_number"]: row for row in table if row["document_number"]}
@@ -200,6 +215,7 @@ def merge(existing, listing, fetch_text=True):
         if not row["executive_order_number"] and row["date"] >= "1994":
             unnumbered[(row["date"], title_key(row["title"]))] = row
     added = filled = 0
+    no_text = []
     for doc in listing:
         number = number_of(doc.get("executive_order_number"))
         if not number:
@@ -229,9 +245,17 @@ def merge(existing, listing, fetch_text=True):
                 text = order_text(doc)
                 time.sleep(0.3)
             except requests.RequestException as e:
-                log.warning(f"No text for order {number or doc.get('document_number')}: {e}")
+                log.warning(f"No text for order {number} (document {doc.get('document_number')}, published "
+                            f"{doc.get('publication_date')}): {redact(e)}; left for the next run")
+                no_text.append(number)
+                continue
         if fetch_text and not text:
-            continue  # the next run tries again, rather than keeping an order with no text
+            # An empty answer (GovInfo without its <pre> body, say) used to skip the order without a word, so a
+            # missing order showed only as new=0 day after day (found 2026-12-05). The next run tries again.
+            log.warning(f"No text for order {number} (document {doc.get('document_number')}, published "
+                        f"{doc.get('publication_date')}): neither the Register nor GovInfo gave any; left for the next run")
+            no_text.append(number)
+            continue
         president = president_label((doc.get("president") or {}).get("name") or "", signed)
         new = {
             "date": signed,
@@ -255,7 +279,7 @@ def merge(existing, listing, fetch_text=True):
     out = pd.DataFrame(table, columns=COLUMNS)
     out["year"] = pd.to_numeric(out["year"], errors="coerce").fillna(0).astype("int64")
     out = out.sort_values(["date", "executive_order_number"], ascending=False).reset_index(drop=True)
-    return out, added, filled
+    return out, added, filled, no_text
 
 
 def publish(df, write_card=False):
@@ -299,7 +323,7 @@ def main(argv=None):
         log.error("Executive orders not updated: the Federal Register returned no orders")
         return 1
 
-    table, added, filled = merge(existing, listing)
+    table, added, filled, no_text = merge(existing, listing)
     newest = table["date"].max()
     pushed = False
     if len(table) < published and args.base is None:
@@ -317,7 +341,8 @@ def main(argv=None):
             build_whitehouse_snapshot.main(["--table", str(CACHE_FILE)])
         except Exception as e:
             log.warning(f"White House snapshot not updated: {e}")
-    log.info(f"RESULT: executive-orders total={len(table)} new={added} matched={filled} newest={newest} pushed={pushed}")
+    log.info(f"RESULT: executive-orders total={len(table)} new={added} matched={filled} no_text={len(no_text)} "
+             f"newest={newest} pushed={pushed}")
     return 0
 
 

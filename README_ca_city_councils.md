@@ -88,6 +88,7 @@ One row a city says:
 |---|---|
 | `system` | The clerk entered each member's vote in the city's meeting system (Legistar), and it is read from there. Nothing is worked out. |
 | `district code` | The clerk's results summary of a meeting gives the vote by seat ("12356789-yea; 4-nay"), and the meeting's agenda says who held each seat that day. San Diego. |
+| `minutes page` | Read from the words of the minutes the city publishes as a web page, where they name who voted which way. Long Beach since October 2023 (PrimeGov). |
 
 ## The cities
 
@@ -98,7 +99,11 @@ One row a city says:
 ## Tables
 
 `city` and `city_fips` are on every row. An id (`meeting_id`, `item_id`,
-`matter_id`) is a city's own: join on it together with `city`.
+`matter_id`) is a city's own: join on it together with `city`. Long Beach's
+record is in two systems, and the ids of each are kept apart: its Legistar
+meetings (2004 to October 2023) have an `l` in front (`l16115`), and its
+PrimeGov items (since) a `p` (`p55718`; from 2026-12-05, when 447 PrimeGov
+item ids were found to be Legistar ids too).
 
 | Config | One row per | Rows |
 |---|---|---|
@@ -127,7 +132,11 @@ city's own, in capitals. `vote_kind` puts those words in one of a few kinds:
 - **Each city starts where its record does**, and some end: see `first_vote`
   and `last_vote` in `cities`.
 - **Committees** are in `meetings` for a city whose system holds them; `body`
-  says which.
+  says which. Their votes are in `votes` too (Long Beach's commissions, for
+  one): join `votes` to `meetings` on `meeting_id` to keep the council's.
+- **Long Beach's items since October 2023** have the City's file number in
+  `matter_file` (`25-55694`) and the recommendation's first line as `title`;
+  the rest of what the agenda says is in `agenda_items.description`.
 - Meetings to come are listed, with nothing done yet.
 
 ## Each reader's own tables
