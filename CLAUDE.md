@@ -75,6 +75,15 @@ Cache: `.federal_bills_cache.parquet` (69 MB, 14,671 bills as of April 2026). Ne
 
 ## Caching & Checkpointing
 
+**The data folders are on the external drive (2026-12-06).** `checkpoints/`, `california/`, `places/`,
+`ca_county_boards/`, `ca_city_councils/`, `minutes_pdf/`, `legistar/`, `sandiego/`, `sdcounty/`, `scotus/`,
+`archive/`, `berkeley/`, `primegov/`, `granicus/`, `iqm2/` and `world/` are symlinks into
+`/Volumes/MacData/social_media/scripts/`. MacData is an APFS image on the "WinInstall" drive, attached by the
+LaunchAgent `com.chrissoria.macdata-attach` (see the stock_analyzer_trader CLAUDE.md, Layout). The dot caches
+(`.*_cache.parquet`) and `logs/` stay on the internal disk, so a job run without the drive still logs why it failed.
+The Mac's jobs need the drive connected at their times (daily ~14:30 PT, Sundays ~15:00 PT). The cloud routines
+clone GitHub and are unaffected. `.gitignore` names these folders without a trailing slash so the links stay ignored.
+
 - **Caches** (`.{slug}_cache.parquet`, dot-prefixed in this directory) — Current working copy of each dataset, updated in-place by update scripts.
 - **Checkpoints** (`checkpoints/`) — Intermediate scraping state for resumable full builds. Not used by incremental updaters.
 - **Logs** (`logs/`) — Per-script log files. Launchd jobs write here.
