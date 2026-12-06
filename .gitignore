@@ -1,7 +1,7 @@
 # Local working copies of the datasets, scraping state and run logs
 .*_cache*.parquet
 *.parquet
-checkpoints/
+checkpoints
 logs/
 # Secrets live one level above this directory and never belong here
 .env
@@ -10,37 +10,37 @@ __pycache__/
 *.pyc
 .DS_Store
 # Local copy of the Capitol World snapshot
-world/
+world
 # Local copy of the committee tables
 committees/
 # Bulk files, tables and map files of finished Congresses
-archive/
+archive
 # Local copies of the executive branch roster and the members of Congress
 roster/
 members/
 # Local copy of the Supreme Court tables and the files they are built from
-scotus/
+scotus
 # Local copy of the California tables
-california/
+california
 # Local copy of the San Diego County tables
-sdcounty/
+sdcounty
 # Summaries written and kept here until they are published
 summaries/
 # Local readings of the City of San Diego listing and the texts read from its documents
-sandiego/
+sandiego
 # Local copy of the San Diego City Council tables
 sdcouncil/
 # Local copy of the places table and the files it is built from
-places/
+places
 # Local copies of the Legistar cities' meetings and votes
-legistar/
+legistar
 # Local readings of the Berkeley City Clerk's documents
-berkeley/
+berkeley
 civicclerk/
-iqm2/
-primegov/
+iqm2
+primegov
 destiny/
-granicus/
-minutes_pdf/
-ca_county_boards/
-ca_city_councils/
+granicus
+minutes_pdf
+ca_county_boards
+ca_city_councils
