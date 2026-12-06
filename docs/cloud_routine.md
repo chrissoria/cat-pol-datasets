@@ -72,8 +72,11 @@ This step needs `www.federalregister.gov` on the environment's network
 allowlist and write access to `chrissoria/executive-orders` for the cloud
 token. Without either it logs an ERROR line saying which, and the rest of the
 run is unaffected. It reports `RESULT: executive-orders total=… new=…
-newest=… pushed=…`, and it never publishes a table shorter than the one
-already there.
+matched=… no_text=… newest=… pushed=…`, and it never publishes a table shorter
+than the one already there. `no_text` counts orders left without text this run
+(each logged as a WARNING with its number, document and date); they are tried
+again on the next run. This is the only writer: the Mac's weekly job dropped
+`eo` on 2026-12-06.
 
 The Register's full-text pages send cloud addresses to a bot check
 (`unblock.federalregister.gov`), seen from 2026-11-26 on: order 14439 sat
@@ -197,8 +200,9 @@ of the last 120 days, `sandiego.hylandcloud.com`), `build_legistar_council.py
 --city oakland|fresno|salinas` (the last 60 days, `webapi.legistar.com`), and
 `build_berkeley.py` (`records.cityofberkeley.info`). The councils publish into
 `chrissoria/ca-city-councils`, a city's files in it and its line in
-`data/cities.parquet`; San Diego's also writes its room. Not in it: Long
-Beach, whose record in Legistar ends in 2023.
+`data/cities.parquet`; San Diego's also writes its room. Long Beach is in it
+through `build_primegov_board.py --body long-beach-council` (above); its
+ordinance dataset, `long-beach-ordinances`, ends 2023-10-20 and is retired.
 
 **Counties** (`run_ca_counties.py`): `build_sd_county.py` first (meetings of
 the last 60 days, up to 300 documents; `webapi.legistar.com`,

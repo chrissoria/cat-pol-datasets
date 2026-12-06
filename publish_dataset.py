@@ -209,6 +209,8 @@ def validate_and_publish_dataset(
 
 def main() -> int:
     args = parse_args()
+    from dotenv import load_dotenv
+    load_dotenv(SCRIPT_DIR.parent / ".env")  # run by hand, nothing else has loaded the token (update_datasets.py does)
     log = setup_logging(LOG_DIR, logger_name="dataset_publish")
 
     if not args.input_parquet.exists():

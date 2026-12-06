@@ -81,16 +81,15 @@ Cache: `.federal_bills_cache.parquet` (69 MB, 14,671 bills as of April 2026). Ne
 
 ## Launchd Automation
 
-Three scheduled jobs managed by `install_launchd.sh`:
+Two scheduled jobs managed by `install_launchd.sh`:
 
 | Job | Schedule | Command |
 |---|---|---|
-| `com.catpol.dataset-updater` | Sundays, plist 18:00 (fires ~15:00 PT) | `update_datasets.py --exclude ts sdco ber bak` (San Diego County and Berkeley are the cloud's daily routines; one writer each. Bakersfield's only source, bakersfield.municipal.codes, answers with a bot check, which is not to be got around: its dataset stays as of 2026-10-13) |
+| `com.catpol.dataset-updater` | Sundays, plist 18:00 (fires ~15:00 PT) | `update_datasets.py --exclude ts sdco ber bak eo` (San Diego County, Berkeley and executive orders are the cloud's daily routines; one writer each. Bakersfield's only source, bakersfield.municipal.codes, answers with a bot check, which is not to be got around: its dataset stays as of 2026-10-13) |
 | `com.catpol.truthsocial-updater` | Daily, plist 17:30 (fires ~14:30 PT) | `update_datasets.py --city ts` |
-| `com.catpol.california-bills-updater` | Sundays, plist 18:30 (fires ~15:30 PT) | `update_california_bills.py` (now a second copy of the cloud's daily step) |
 
 ```bash
-bash install_launchd.sh           # Install and load all three
+bash install_launchd.sh           # Install and load both
 bash install_launchd.sh --remove  # Unload and delete plists
 ```
 
@@ -98,6 +97,12 @@ On this Mac launchd fires 3 hours before the plist's hour in Pacific time (Hour 
 plist hours are set to land after the cloud routines (last morning one 14:30 UTC), which share the Claude
 subscription's 5-hour limit with the labelling in these jobs. Moved 2026-12-05 after the 06:00 PT runs collided
 with them.
+
+Retired 2026-12-06, so each dataset has one writer: `com.catpol.california-bills-updater` (a second copy of the
+cloud's daily California step) and `eo` in the weekly job. `install_launchd.sh` unloads and removes a retired job.
+`update_datasets.RETIRED` keeps `lb`, `clovis` and `nb` out of every run (listed as RETIRED in the summary): Long
+Beach left Legistar in 2023 and its council record since is in `ca-city-councils` (PrimeGov, in the cloud's cities
+run); Clovis and Newport Beach are ordinance lists this repo's pullers cannot update. Their datasets stand as published.
 
 Plists go to `~/Library/LaunchAgents/`. All paths are derived dynamically — re-run after moving the directory.
 
