@@ -330,8 +330,10 @@ added before or after. They are pre-approved only in this exact form.
    If the setup script fails, stop and report its output verbatim.
 2. Run exactly:
      python3 build_federal_bills.py --incremental --max-bills 2000 --max-minutes 90
-   Use the Bash tool with run_in_background, because the job takes up to 95
-   minutes. Wait for it to finish; do not end the session while it is running.
+   Use the Bash tool with run_in_background and timeout 7200000 (two hours).
+   Without that timeout a background command is stopped after 30 minutes, and
+   the job takes up to 95 minutes. Wait for it to finish; do not end the
+   session while it is running.
 3. Report: the headline OK (exit 0) or FAILED (any other exit), the
    "Incremental:" line, any "Capped at" line, the "RESULT:" line, and every
    line containing ERROR or WARNING, verbatim.
