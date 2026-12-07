@@ -352,27 +352,53 @@ def build_congress(congress, raw_dir, out_dir, with_committees=False):
     return paths, entry, problem
 
 
+INDEX = "world/congresses.json"  # the list of archived Congresses the app's picker reads
+
+
+def listed_congresses(files, read):
+    """{congress: entry} from the list the app's picker reads.
+
+    `files` is every file in the repo at the commit the upload builds on, and `read` returns the list's text there.
+    Only a repo with no list and no archived Congress is a first archive. Any other failure to read the list stops the
+    upload: taken as an empty list, it would publish a list of this one Congress (found 2026-12-05 by the audit).
+    """
+    archived = sorted({int(name.split("/")[2]) for name in files
+                       if name.startswith("world/archive/") and name.split("/")[2].isdigit()})
+    if INDEX not in files:
+        if archived:
+            raise RuntimeError(f"{INDEX} is missing but Congresses {archived} are archived; "
+                               f"not publishing a list without them")
+        return {}
+    listed = {int(item["congress"]): item for item in json.loads(read())["archive"]}
+    unlisted = [congress for congress in archived if congress not in listed]
+    if unlisted:
+        log.warning(f"{INDEX} does not list the archived Congresses {unlisted}")
+    return listed
+
+
 def upload(congress, paths, entry):
-    """Upload a Congress's map files and add it to the list the app's picker reads."""
+    """Upload a Congress's map files and add it to the list the app's picker reads.
+
+    The commit names the revision the list was read from, so a push in between makes it fail rather than overwrite
+    what that push changed; run the same command again.
+    """
     from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 
     api = HfApi(token=bills.HF_TOKEN)
-    listed = {}
-    try:
-        current = hf_hub_download(bills.HF_REPO, "world/congresses.json", repo_type="dataset", token=bills.HF_TOKEN,
-                                  force_download=True)
-        listed = {item["congress"]: item for item in json.loads(Path(current).read_text())["archive"]}
-    except Exception:
-        pass  # first archive
+    head = api.dataset_info(bills.HF_REPO).sha
+    files = set(api.list_repo_files(bills.HF_REPO, repo_type="dataset", revision=head))
+    listed = listed_congresses(files, lambda: Path(hf_hub_download(
+        bills.HF_REPO, INDEX, repo_type="dataset", token=bills.HF_TOKEN, revision=head, force_download=True)).read_text())
     listed[entry["congress"]] = entry
     index = json.dumps({"archive": [listed[key] for key in sorted(listed, reverse=True)]}, separators=(",", ":"))
     folder = paths[0].parent
     operations = [CommitOperationAdd(path_in_repo=f"world/archive/{congress}/{path.relative_to(folder).as_posix()}",
                                      path_or_fileobj=str(path)) for path in paths]
-    operations.append(CommitOperationAdd(path_in_repo="world/congresses.json", path_or_fileobj=io.BytesIO(index.encode())))
+    operations.append(CommitOperationAdd(path_in_repo=INDEX, path_or_fileobj=io.BytesIO(index.encode())))
     api.create_commit(repo_id=bills.HF_REPO, repo_type="dataset", operations=operations,
-                      commit_message=f"Add world/archive/{congress}")
-    log.info(f"Uploaded Congress {congress} to {bills.HF_REPO}/world/archive/{congress}")
+                      commit_message=f"Add world/archive/{congress}", parent_commit=head)
+    log.info(f"Uploaded Congress {congress} to {bills.HF_REPO}/world/archive/{congress}; "
+             f"{INDEX} lists {len(listed)} Congresses")
 
 
 def published():

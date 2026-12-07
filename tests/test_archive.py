@@ -113,3 +113,32 @@ def test_fetch_meetings_keeps_what_it_has_when_the_list_fails(monkeypatch):
     held = _meetings(12)
     table, fetched, left = archive.committees.fetch_meetings(held, congress=118)
     assert len(table) == 12 and fetched == 0 and left is None
+
+
+def test_the_archive_list_is_empty_only_for_a_repo_with_nothing_archived():
+    def unreadable():
+        raise AssertionError("the list was read though the repo has none")
+    assert archive.listed_congresses({"data/train-00000-of-00001.parquet", "world/world.json.gz"}, unreadable) == {}
+
+
+def test_a_list_that_cannot_be_read_stops_the_upload():
+    files = {archive.INDEX, "world/archive/118/world.json.gz"}
+    def outage():
+        raise ConnectionError("Hub unavailable")
+    with pytest.raises(ConnectionError):
+        archive.listed_congresses(files, outage)
+    with pytest.raises(json.JSONDecodeError):
+        archive.listed_congresses(files, lambda: "<html>busy</html>")
+    with pytest.raises(KeyError):
+        archive.listed_congresses(files, lambda: "{}")
+
+
+def test_a_missing_list_with_congresses_archived_stops_the_upload():
+    with pytest.raises(RuntimeError, match=r"missing but Congresses \[117, 118\]"):
+        archive.listed_congresses({"world/archive/118/world.json.gz", "world/archive/117/search.json.gz"}, lambda: "")
+
+
+def test_the_archive_list_keeps_every_congress_it_had():
+    listed = {"archive": [{"congress": 118, "years": [2023, 2025]}, {"congress": 117, "years": [2021, 2023]}]}
+    files = {archive.INDEX, "world/archive/118/world.json.gz", "world/archive/117/world.json.gz"}
+    assert sorted(archive.listed_congresses(files, lambda: json.dumps(listed))) == [117, 118]
