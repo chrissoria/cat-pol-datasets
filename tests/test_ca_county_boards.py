@@ -23,7 +23,10 @@ def test_every_county_named_is_a_body_with_a_board_and_a_place():
         assert facts["slug"] not in seen and facts["system"] and facts["builder"].endswith(".py") and facts["site"].startswith("https://")
         seen.add(facts["slug"])
     assert boards.facts_of("sd-county", listed)["slug"] == "san-diego" and boards.facts_of("sd-county", listed)["raw"] is False
-    assert boards.facts_of("santa-cruz-county", listed)["room"] == ""  # its record has ended, and it has no room
+    assert boards.facts_of("shasta-county", listed)["room"] == ""  # agendas only, no votes: it has no room
+    # Santa Cruz's record moved to PrimeGov in 2025; its IQM2 record is its earlier one, and it has a room (2026-12-07).
+    assert boards.facts_of("santa-cruz-county", listed)["room"].endswith("place=06087")
+    assert boards.facts_of("santa-cruz-county", listed)["earlier"]["folder"] == "iqm2/santa-cruz-county"
     assert boards.facts_of("alpine-county", listed)["note"] == boards.CIVICCLERK_NOTE
 
 
@@ -109,7 +112,7 @@ def test_a_countys_line_is_counted_from_its_tables_and_the_card_lists_it(tmp_pat
     row = boards.county_row(facts, tables, "2026-10-13")
     assert (row["first_meeting"], row["last_meeting"], row["first_vote"], row["last_vote"]) == ("2015-01-06", "2026-10-06", "2015-01-06", "2026-10-06")
     assert (row["votes"], row["meetings"], row["serving"], row["kept_current"], row["read_from"]) == (2, 3, 2, "daily run", "system")
-    assert boards.county_row(boards.facts_of("santa-cruz-county"), tables, "2026-10-13")["kept_current"] == "by hand"
+    assert boards.county_row({**boards.facts_of("fresno-county"), "daily": False}, tables, "2026-10-13")["kept_current"] == "by hand"
     counties = boards.counties_table([row])
     assert list(counties.columns) == boards.COUNTY.columns
     # One county built again replaces its own line and leaves the others.
@@ -162,7 +165,7 @@ def test_the_daily_run_reads_the_counties_longest_unread_until_its_time_is_up(mo
     listed = {body["id"]: body["place"] for body in bodies.read_bodies()}
     daily = [key for key, county in boards.COUNTIES.items() if county.get("daily", True) and county["builder"] in boards.READERS]
     assert "fresno-county" in daily and "santa-clara-county" in daily and "alpine-county" in daily
-    assert "kern-county" in daily and "sd-county" not in daily and "santa-cruz-county" not in daily
+    assert "kern-county" in daily and "sd-county" not in daily and "santa-cruz-county" in daily
     # Every county was read on the 12th but two, read on the 10th and the 11th: those two come first, oldest first.
     held = pd.DataFrame({"county_fips": [listed[key] for key in daily],
                          "read_on": ["2026-10-10" if key == "lake-county" else "2026-10-11" if key == "napa-county" else "2026-10-12" for key in daily]})

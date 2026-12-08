@@ -402,8 +402,8 @@ def test_the_card_has_the_countys_facts_written_in(monkeypatch, tmp_path):
     assert "tularecounty.primegov.com" in text and "Votes are recorded from 2023-01-07 to 2023-11-07" in text
     tables["votes"] = tables["votes"].iloc[0:0]
     assert "publishes its minutes only as PDFs" in prime.card(KEY, tables)
-    # Long Beach's council was added in e1d178b; its tables go to the one dataset of city councils.
-    assert sorted(prime.BOARDS) == ["long-beach-council", "shasta-county", "tulare-county", "ventura-county"]
+    # Long Beach's council was added in e1d178b; its tables go to the one dataset of city councils. Santa Cruz on 2026-12-07.
+    assert sorted(prime.BOARDS) == ["long-beach-council", "santa-cruz-county", "shasta-county", "tulare-county", "ventura-county"]
     assert prime.repo_of("ventura-county") == "chrissoria/ventura-county-board"
     assert prime.repo_of("long-beach-council") == "chrissoria/long-beach-council"
 
@@ -446,3 +446,71 @@ def test_a_countys_votes_are_those_at_its_boards_meetings_and_a_citys_are_every_
     meetings = pd.DataFrame({"meeting_id": ["1", "2"], "committee_id": ["25", "16"]})  # 2 is the Planning Commission's; 3 is not listed
     assert list(prime.the_boards_votes(KEY, votes, meetings)["member"]) == ["A", "C"]
     assert list(prime.the_boards_votes("long-beach-council", votes, meetings)["member"]) == ["A", "B", "C"]
+
+
+SANTA_CRUZ_MINUTES = """PROCEEDINGS OF THE
+COUNTY OF SANTA CRUZ BOARD OF SUPERVISORS
+1. CALL TO ORDER - 9:00 AM
+Attendance Attendee Name
+Present Manu Koenig, First District Supervisor
+Kimberly De Serpa, Second District Supervisor
+Justin Cummings, Third District Supervisor
+6. ACTION ON THE CONSENT AGENDA (ITEMS 14-16)
+6.1. Adopt "Ordinance Amending Section 7.130.030"
+Actions:
+1. Adopted the ordinance.
+RESULT: Approved [2 to 1]
+MOTION AND SECOND: Koenig, Cummings
+AYES: Koenig,
+Cummings
+NAYES: De Serpa
+ABSTAIN: N one
+Docusign Envelope ID: FE9A6677-8036-4D03-A2BE-2791BDE10FC6
+Board of Supervisors Agenda - March 25, 2025
+2
+12.1 Accept and file quarterly status report
+RESULT: Denied [1 to 2]
+MOTION/SECOND: De Serpa, Koenig
+AYES: De Serpa
+NAYES: Koenig, Cummings
+A BSTAIN: None
+CONSENT AGENDA
+RESULT: Approved [3 to 0]
+MOTION AND SECOND: Cummings, De Serpa
+Koenig, De Serpa,
+AYES:
+Cummings
+NAYES: De Serpa - item 15
+ABSTAIN: Koenig
+14. Approval of Minutes
+15. Accept claims
+16. Item 16 was moved to Regular Agenda as Item 6.1
+"""
+
+
+def test_santa_cruzs_pdf_minutes_are_put_under_the_agenda_lines_and_read_as_votes(monkeypatch):
+    """The minutes' text goes under the agenda line of the same number (`12.1` with no stop too; an action numbered `1.`
+    inside an item is not an item); each vote is read with the roll's full names; the consent calendar's vote is on the
+    line naming its run of items, and takes in those items but one pulled to the regular agenda."""
+    key = "santa-cruz-county"
+    line = lambda id_, number, title, heading=False: {"id": id_, "heading": heading, "file": "", "minutes": [], "section": None,
+                                                       "attachments": "[]", "number": number, "title": title, "description": ""}
+    lines = [line("s1", "1", "CALL TO ORDER", True), line("s6", "6", "ACTION ON THE CONSENT AGENDA (ITEMS 14-16)", True),
+             line("p61", "6.1", "Adopt \"Ordinance Amending Section 7.130.030\""), line("p121", "12.1", "Accept and file quarterly report"),
+             line("p14", "14", "Approval of Minutes"), line("p15", "15", "Accept claims"),
+             line("p16", "16", "Item 16 was moved to Regular Agenda as Item 6.1")]
+    monkeypatch.setattr(prime, "lines_of", lambda key, page: [dict(each) for each in lines])
+    monkeypatch.setattr(prime, "fetch", lambda url, tries=5, raw=False: b"%PDF-1.6" if raw else "<html></html>")
+    monkeypatch.setattr(prime, "pdf_text", lambda body: [SANTA_CRUZ_MINUTES])
+    meeting = {"meeting_id": "78", "date": "2025-03-25", "body": "Board of Supervisors", "document_id": "526",
+               "minutes_url": "https://santacruzcountyca.primegov.com/Public/CompiledDocument?meetingTemplateId=527&compileOutputType=1"}
+    agenda, votes = prime.read_meeting(key, meeting)
+    agenda, votes = pd.DataFrame(agenda).set_index("agenda_number"), pd.DataFrame(votes)
+    assert agenda.loc["6.1", ["mover", "seconder", "ayes", "noes", "tally", "result", "motions"]].tolist() == \
+        ["Manu Koenig", "Justin Cummings", 2, 1, "2-1", "Pass", 1]
+    assert agenda.loc["12.1", ["ayes", "noes", "result"]].tolist() == [1, 2, "Fail"]
+    assert agenda.loc["6", ["ayes", "noes", "not_voting", "motions"]].tolist() == [3, 0, 0, 1] and agenda.loc["1", "motions"] == 0
+    assert agenda.loc["14", "consent_id"] == "s6" and agenda.loc["15", "consent_id"] == "s6" and agenda.loc["16", "consent_id"] == ""
+    assert set(votes["member"]) == {"Manu Koenig", "Kimberly De Serpa", "Justin Cummings"}
+    assert sorted(votes.loc[votes["item_id"] == "p61", "vote"]) == [council_tables.AYE, council_tables.AYE, council_tables.NO]
+    assert not agenda["minutes_text"].str.contains("Docusign").any()

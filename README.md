@@ -107,8 +107,10 @@ are published at [huggingface.co/chrissoria](https://huggingface.co/chrissoria).
   five tables: `build_civicclerk_board.py` (Alpine, Colusa, Del Norte,
   Mariposa, Modoc, Plumas, Tuolumne, and Butte, Inyo, Mono and Trinity, whose
   clerks entered votes for a few months only), `build_primegov_board.py`
-  (Tulare; Ventura and Shasta for agendas, their minutes being PDFs),
-  `build_iqm2_board.py` (Santa Clara, San Joaquin, Santa Cruz, Sutter),
+  (Tulare; Ventura and Shasta for agendas, their minutes being PDFs; Santa
+  Cruz since 2025, whose PDF minutes it reads for the votes they print by
+  name), `build_iqm2_board.py` (Santa Clara, San Joaquin, Sutter, and Santa
+  Cruz before 2025, kept as its earlier record),
   `build_destiny_board.py` (Yolo), `build_granicus_board.py`
   (Glenn, Marin, and Butte before 2024: minutes typed by hand, with votes
   only where they list names) and `build_legistar_pages_board.py` (San

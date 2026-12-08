@@ -9,8 +9,10 @@ OneMeeting), at <county>.primegov.com. The list of meetings is read through the
 public API its own portal reads (/api/v2/PublicPortal). What was on an agenda
 and what was done with it are read from the meeting's page (/Portal/Meeting):
 the minutes where the county publishes them as a page, the agenda otherwise.
-Nothing is read from a PDF. What differs from one county to the next is set
-out in BOARDS.
+Nothing else is read from a PDF, except in a county marked `pdf_minutes`
+(Santa Cruz): its minutes are PDFs that print each vote by name, and their
+text is put under the agenda's lines. What differs from one county to the next
+is set out in BOARDS.
 
 Each has a dataset of its own (chrissoria/<county>-county-board), with the five
 tables every council's and board's dataset has (council_tables.py), in data/:
@@ -73,6 +75,12 @@ BOARDS = {
     "tulare-county": {"host": "tularecounty", "name": "Tulare", "board": [25]},
     "ventura-county": {"host": "ventura", "name": "Ventura", "board": [1], "votes": False},
     "shasta-county": {"host": "shastacounty", "name": "Shasta", "board": [3], "votes": False},
+    # Santa Cruz left IQM2 in January 2025; its record before that is read from there and kept as its `earlier` record,
+    # so pages are read here only from `since` on. Its item ids are given a `p` in front, as Long Beach's are. Its
+    # minutes are PDFs only, which print every vote by name ("MOTION AND SECOND: Koenig, Cummings", "AYES: ...",
+    # "NAYES: ..."): `pdf_minutes` reads them onto the agenda page's lines (with_pdf_minutes).
+    "santa-cruz-county": {"host": "santacruzcountyca", "name": "Santa Cruz", "board": [1], "since": "2025-01-01", "ids": "p",
+                          "pdf_minutes": True},
     # A city council (its tables go to chrissoria/ca-city-councils). Long Beach left Legistar in October 2023; its record
     # before that is read from there and kept as its `earlier` record, so pages are read here only from `since` on.
     # Its item ids are given a `p` in front (2026-12-05): 447 of PrimeGov's numbers are also Legistar ids of the earlier
@@ -113,8 +121,8 @@ _CHALLENGE = re.compile(r"<title>[^<]*(just a moment|attention required|access d
                         re.I)
 
 
-def fetch(url, tries=5):
-    """One page or one answer from the API, as text. A host that refuses is not asked again."""
+def fetch(url, tries=5, raw=False):
+    """One page or one answer from the API, as text (as bytes if `raw`: a PDF). A host that refuses is not asked again."""
     host = url.split("/")[2]
     for attempt in range(tries):
         if host in _refused:
@@ -125,7 +133,7 @@ def fetch(url, tries=5):
                 _refused.add(host)
                 raise Refused(f"{host} answered {answer.status_code} to {url}")
             answer.raise_for_status()
-            return answer.text
+            return answer.content if raw else answer.text
         except requests.RequestException as e:
             # A host that is not allowed will not be allowed on a second asking.
             if attempt == tries - 1 or isinstance(e, requests.exceptions.ProxyError):
@@ -508,6 +516,158 @@ def covered(title, action, first=None):
     return numbers
 
 
+# Minutes printed as a PDF (Santa Cruz). An item opens on its agenda number ("6.1. Adopt ..."); a vote is a run of
+# labelled lines: "RESULT: Approved [3 to 2]", "MOTION AND SECOND: Koenig, Cummings", "AYES: ...", "NAYES: ...",
+# "ABSTAIN: None". The consent calendar's one vote sits under a line "CONSENT AGENDA" before its first item. Each
+# page ends with a signing service's stamp and the page's title and number, which are not the minutes' words.
+_PDF_HEAD = re.compile(r"^(\d+(?:\.\d+)*\.|\d+\.\d+)\s+(\S.*)$")  # "6.1. Adopt", and "12.1 Accept" with no stop
+_PDF_LABEL = re.compile(r"^([A-Za-z][A-Za-z /&]{0,30}?)\s*:\s*(.*)$")
+# The labels, with their spaces taken out: the clerk's form changed in 2025 ("MOTION AND SECOND" to "MOTION/SECOND"), and
+# the PDF's text sometimes splits a word ("A BSTAIN", "A BSENT"). Each is the word motions_in reads, or MOTION or RESULT.
+_PDF_LABELS = {"RESULT": "RESULT", "MOTIONANDSECOND": "MOTION", "MOTION/SECOND": "MOTION", "MOTION&SECOND": "MOTION",
+               "AYES": "AYES", "AYE": "AYES", "NAYES": "NOES", "NAYS": "NOES", "NOES": "NOES", "ABSTAIN": "ABSTAIN",
+               "ABSTAINED": "ABSTAIN", "ABSENT": "ABSENT", "EXCUSED": "ABSENT", "RECUSED": "RECUSED", "RECUSE": "RECUSED",
+               "RECUSAL": "RECUSED"}
+_PDF_FURNITURE = re.compile(r"^(Docusign Envelope ID:|Board of Supervisors (?:Agenda|Minutes)\b.*\d{4}$|\d{1,3}$)", re.I)
+_PDF_RESULT = re.compile(r"^(.*?)\s*\[\s*(\d+)\s*to\s*(\d+)\s*\]", re.I)
+_PDF_SEAT = re.compile(r"^(?:(?:Present|Absent|Excused|Remote)\s+)?([A-Z][\w'.-]*(?:\s+[A-Z][\w'.-]*)+),\s+(\w+)\s+District\s+Supervisor", re.I)
+_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9}
+# The seat each member's latest roll gives them, {name: (date, district, role)}: PrimeGov publishes no districts, and
+# Santa Cruz's minutes print one in the roll ("Manu Koenig, First District Supervisor"). members_table reads it.
+_SEATS = {}
+
+
+def pdf_text(body):
+    """The text a PDF carries, a page at a time. Nothing is read off the picture of a page."""
+    import io
+    import pdfplumber
+    logging.getLogger("pdfminer").setLevel(logging.ERROR)
+    with pdfplumber.open(io.BytesIO(body)) as document:
+        return [page.extract_text() or "" for page in document.pages]
+
+
+def same_start(one, other):
+    """Whether two wordings of an item open with the same first word, as the minutes and the agenda page mostly do."""
+    first = lambda text: (re.findall(r"[a-z]+", str(text or "").lower()) or [""])[0]
+    return first(one) == first(other)
+
+
+def pdf_votes(rows, full):
+    """A PDF's lines under one item, with each run of labelled vote lines written in the order and words motions_in
+    reads: the motion, each way of voting, then the result. A member is given the full name the minutes' roll prints
+    (`full`, by family name), where it does."""
+    # "None" can come out of the PDF split in two ("N one"): it is no one, not a member.
+    names = lambda text: [name.strip() for name in re.split(r",|;|\band\b", text)
+                          if name.strip() and re.sub(r"\W", "", name).lower() not in ("none", "na")]
+    named = lambda text: ", ".join(full.get(name.lower(), name) for name in names(text))
+    out, group = [], {}
+
+    def close():
+        nonlocal pending
+        if pending:
+            out.append(pending)
+            pending = ""
+        if not group:
+            return
+        moved = [name.strip() for name in group.get("MOTION", "").split(",") if name.strip()]
+        result = _PDF_RESULT.match(group.get("RESULT", ""))
+        words = (result[1] if result else group.get("RESULT", "")).strip() or "act"
+        if moved:
+            out.append(f"Motion made by {named(moved[0])}" + (f" seconded by {named(moved[1])}" if len(moved) > 1 else "") + f" to {words}")
+        # A member is counted once on a motion. Where the clerk lists one as an aye and again under another word, the
+        # other is their vote on one item of a consent calendar ("NAYES: De Serpa, Martinez - item 15", or a note
+        # after it): the calendar's tally counts them an aye. A list that names an item is about that item alone.
+        ayes = {name.lower() for name in names(group.get("AYES", ""))}
+        for word in ("AYES", "NOES", "ABSTAIN", "ABSENT", "RECUSED"):
+            text = group.get(word, "")
+            if word != "AYES" and re.search(r"\bitems?\b", text, re.I):
+                continue
+            kept = [name for name in names(text) if word == "AYES" or name.lower() not in ayes]
+            if kept:
+                out.append(f"{word}: {named(', '.join(kept))}")
+        if result:
+            failed = re.search(r"fail|denied|not approved|rejected", words, re.I)
+            out.append(f"Final Result: {result[2]} - {result[3]} {'Fail' if failed else 'Pass'}")
+        group.clear()
+
+    # A line of nothing but members' names, in a vote. The PDF's text can set a list of names before its label and run
+    # its last name on after it ("Koenig, De Serpa, Cummings, Hernandez," / "AYES:" / "Martinez"): such a line waits
+    # (`pending`) for the next label that has no names of its own.
+    roll = lambda row: bool(names(row)) and all(name.lower() in full for name in names(row))
+    last, pending = None, ""
+    for row in rows:
+        label = _PDF_LABEL.match(row)
+        name = _PDF_LABELS.get(re.sub(r"\s", "", label[1]).upper()) if label else None
+        if name:
+            if name == "RESULT" and group:
+                close()
+            value = label[2].strip()
+            if not value and pending:
+                value, pending = pending, ""
+            group[name] = f"{group[name]}, {value}" if group.get(name) else value
+            last = name
+            continue
+        if last and last != "RESULT" and group.get(last, "").endswith(","):
+            group[last] += f" {row}"  # a list of names run on to the next line
+            continue
+        if group and roll(row):
+            pending = f"{pending} {row}".strip()
+            continue
+        close()
+        last = None
+        out.append(row)
+    close()
+    return out
+
+
+def with_pdf_minutes(key, meeting, lines):
+    """Put the words of a meeting's PDF minutes under the agenda page's lines they belong to, as their `minutes`.
+
+    The minutes number their items as the agenda does. A numbered line opens an item only if that number is still to
+    come on the agenda and is the next one, or opens with the same word as the agenda's line: an item's actions are
+    numbered too ("1. Approved in concept ..."), and those are not items. The consent calendar's vote is put on the
+    agenda's line that names the run of consent items.
+    """
+    if not meeting.get("minutes_url"):
+        return lines, False
+    body = fetch(meeting["minutes_url"], raw=True)
+    if not body.startswith(b"%PDF"):
+        return lines, False  # the document is not there yet, or is gone
+    rows = [row.strip() for page in pdf_text(body) for row in page.splitlines()]
+    rows = [row for row in rows if row and not _PDF_FURNITURE.match(row)]
+    full = {}
+    for row in rows:
+        seat = _PDF_SEAT.match(row)
+        if seat:
+            district = _ORDINALS.get(seat[2].lower())
+            if district and _SEATS.get(seat[1], ("",))[0] <= meeting["date"]:
+                _SEATS[seat[1]] = (meeting["date"], district, f"{seat[2].title()} District Supervisor")
+            words = seat[1].split()
+            for size in (1, 2):  # "Koenig", and "De Serpa"
+                full.setdefault(" ".join(words[-size:]).lower(), seat[1])
+    numbered = [line for line in lines if line["number"]]
+    order = [line["number"] for line in numbered]
+    by_number = {line["number"]: line for line in numbered}
+    consent = next((line for line in lines if re.search(r"consent agenda\s*\(items?\s*\d", line["title"], re.I)), None)
+    blocks, current, at = {}, None, 0
+    for row in rows:
+        if consent is not None and re.fullmatch(r"CONSENT AGENDA", row, re.I):
+            current = consent["id"]
+            continue
+        head = _PDF_HEAD.match(row)
+        number = head[1].rstrip(".") if head else ""
+        if head and number in order[at:] and (number == order[at] or same_start(head[2], by_number[number]["title"])):
+            at = order.index(number, at) + 1
+            current = by_number[number]["id"]
+            continue
+        if current is not None:
+            blocks.setdefault(current, []).append(row)
+    for line in lines:
+        if line["id"] in blocks:
+            line["minutes"] = pdf_votes(blocks[line["id"]], full)
+    return lines, True
+
+
 def read_meeting(key, meeting):
     """One meeting's page: its lines, and the votes on each motion the minutes name the voters of.
 
@@ -516,6 +676,9 @@ def read_meeting(key, meeting):
     """
     meeting_id, date, body = meeting["meeting_id"], meeting["date"], meeting["body"]
     lines = lines_of(key, fetch(f"{site_of(key)}/Portal/Meeting?meetingTemplateId={meeting['document_id']}"))
+    pdf = False
+    if BOARDS[key].get("pdf_minutes"):
+        lines, pdf = with_pdf_minutes(key, meeting, lines)
     titles = {line["id"]: line["title"] for line in lines if line["heading"]}
     agenda, votes = [], []
     for sequence, line in enumerate(lines, 1):
@@ -547,7 +710,8 @@ def read_meeting(key, meeting):
     for place, heading in enumerate(agenda):
         after = next((int(line["agenda_number"]) for line in agenda[place + 1:]
                       if not line["heading"] and line["agenda_number"].isdigit()), None)
-        numbers = covered(heading["title"], heading["action"], after) if heading["heading"] and heading["motions"] else set()
+        title = re.sub(r"\(items?\s+(?=\d)", "(numbers ", heading["title"], flags=re.I) if pdf else heading["title"]  # "(ITEMS 14-58)"
+        numbers = covered(title, heading["action"], after) if heading["heading"] and heading["motions"] else set()
         for line in agenda[place + 1:] if numbers else []:
             if line["heading"]:
                 if line["motions"]:
@@ -559,8 +723,8 @@ def read_meeting(key, meeting):
                 if int(line["agenda_number"]) > max(numbers):
                     break
                 continue
-            if not line["motions"]:
-                line["consent_id"] = heading["item_id"]
+            if not line["motions"] and not (pdf and re.search(r"moved to regula", line["title"], re.I)):
+                line["consent_id"] = heading["item_id"]  # an item pulled to the regular agenda is not voted on here
     return agenda, votes
 
 
@@ -599,13 +763,15 @@ def items_table(key, agenda, meetings):
     return out.sort_values(["date", "meeting_id", "matter_id"], ascending=[False, False, True]).reset_index(drop=True)
 
 
-def members_table(votes, meetings, board):
-    """Everyone seen voting at the board's own meetings on several days. The system publishes no terms and no districts."""
+def members_table(votes, meetings, board, seats=None):
+    """Everyone seen voting at the board's own meetings on several days. The system publishes no terms and no districts;
+    `seats` gives a member's district and role where the minutes print them ({name: (date, district, role)})."""
+    seats = seats or {}
     sat = set(meetings.loc[meetings["committee_id"].isin(board), "meeting_id"])
     days = votes[votes["meeting_id"].isin(sat)].groupby("member")["date"].nunique()
     cast = votes.groupby("member")["date"].agg(["min", "max", "size"])
     since = (datetime.now(timezone.utc) - timedelta(days=SERVING_DAYS)).strftime("%Y-%m-%d")
-    rows = [{"name": name, "district": None, "role": "", "start": "", "end": "",
+    rows = [{"name": name, "district": seats.get(name, (None, None))[1], "role": seats.get(name, ("", None, ""))[2], "start": "", "end": "",
              "serving": bool(cast.loc[name, "max"] >= since),
              "first_vote": cast.loc[name, "min"], "last_vote": cast.loc[name, "max"], "votes": int(cast.loc[name, "size"])}
             for name in sorted(days[days >= SEEN_DAYS].index) if name]
@@ -722,7 +888,7 @@ def build(key, base, everything, out_dir, every=100):
     votes = the_boards_votes(key, votes, meetings)
     tables = council_tables.standard({
         "items": items_table(key, agenda, meetings), "meetings": meetings, "agenda_items": agenda, "votes": votes,
-        "members": members_table(votes, meetings, {str(number) for number in board["board"]}),
+        "members": members_table(votes, meetings, {str(number) for number in board["board"]}, _SEATS),
     })
     council_tables.write_tables(tables, out_dir)
     if len(votes) < before * 0.98:

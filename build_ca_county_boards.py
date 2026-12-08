@@ -196,8 +196,15 @@ COUNTIES = {
                               "2020 are scans and are not read; earlier ones are on a site of the County's that refuses this reader."},
     "placer-county": {**LEGISTAR, "note": "The County took up this system in July 2026. What it holds from before is practice entered "
                                           "while it was set up, and is left out."},
-    "santa-cruz-county": {**IQM2, "daily": False, "site": "https://santacruzcountyca.iqm2.com/Citizens/",
-                          "note": "Ends in December 2024, when the County left this system."},
+    # Santa Cruz has two records. Its IQM2 portal (2016 to December 2024) is its `earlier` record; since January 2025
+    # its meetings are in PrimeGov, whose minutes are PDFs that print each vote by name.
+    "santa-cruz-county": {"system": "PrimeGov (minutes as PDF), and IQM2 before 2025", "read_from": TEXT,
+                          "builder": "build_primegov_board.py", "folder": "primegov/{key}", "daily": True,
+                          "site": "https://santacruzcountyca.primegov.com/public/portal",
+                          "earlier": {**IQM2, "mark": "q"},
+                          "note": "Two records. From 2016 to December 2024 the clerk entered each vote in the County's IQM2 "
+                                  "portal; since January 2025 the County's record is in PrimeGov, and votes are read from the "
+                                  "text of its PDF minutes, which name the mover, the seconder and how each supervisor voted."},
     "yolo-county": {"system": "Destiny Hosted", "read_from": PAGE, "builder": "build_destiny_board.py", "folder": "destiny/{key}",
                     "note": "Votes are read from the words of the minutes: pages from 2016, the text of PDF minutes before."},
     "el-dorado-county": {**LEGISTAR},

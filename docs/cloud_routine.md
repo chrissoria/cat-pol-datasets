@@ -215,8 +215,10 @@ itself as it is read. Before a county is read its host is asked once
 named (`unreachable=` in the RESULT line), not counted as failed. A reader of
 PDF minutes keeps the text of each document it has read; the cloud gets that
 folder from the dataset (`raw/<county>/texts.tar.gz`) before the reader runs
-and sends it back after (`texts_in`, `texts_out`). Santa Cruz is left out: its
-record ended when it left its system in 2024.
+and sends it back after (`texts_in`, `texts_out`). Santa Cruz is read from
+PrimeGov since 2026-12-07 (its IQM2 record, which ends in 2024, is published
+as `raw/santa-cruz/earlier` and taken from there); its PDF minutes are read
+afresh each time, for the last 60 days.
 
 Hosts the environment must allow for every county to be read:
 
@@ -228,7 +230,7 @@ Hosts the environment must allow for every county to be read:
   `suttercountyca.iqm2.com`, `riversidecountyca.iqm2.com`,
   `calaverascountyca.iqm2.com`
 - PrimeGov: `tularecounty.primegov.com`, `ventura.primegov.com`,
-  `shastacounty.primegov.com`
+  `shastacounty.primegov.com`, `santacruzcountyca.primegov.com`
 - Granicus: `glenncounty`, `marin`, `imperial`, `alamedacounty`, `cosb`,
   `amador`, `slocounty`, `kern` `.granicus.com`, and the storage the San
   Benito and Amador documents are sent from: `s3.amazonaws.com`,
