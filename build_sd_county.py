@@ -556,6 +556,10 @@ def main(argv=None):
         tables, counts = build(args.base, args.max_texts, out_dir)
     except Exception as e:
         # A ProxyError here means webapi.legistar.com is not on the network allowlist.
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403, 429):  # the host's refusal of this run: passed over and named, not a failure (2026-12-09)
+            log.warning(f"San Diego County tables not built, the host refused this run (HTTP {status}): {e}")
+            return 0
         log.error(f"San Diego County tables not built: {type(e).__name__}: {e}")
         return 1
     write_tables(tables, out_dir)

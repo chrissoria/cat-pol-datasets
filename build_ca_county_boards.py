@@ -786,9 +786,12 @@ def reachable(key, listed):
         return True
     for attempt in range(2):  # asked twice: the cloud's proxy now and then drops a connection to an allowed host
         try:
-            requests.head(url, headers={"User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)"},
-                          timeout=15, allow_redirects=False)
-            return True
+            answer = requests.head(url, headers={"User-Agent": "cat-pol-datasets (+https://github.com/chrissoria/cat-pol-datasets)"},
+                                   timeout=15, allow_redirects=False)
+            # A 401, 403 or 429 is the host's refusal of this run (the cloud's address is blocked, 2026-12-09: every Legistar
+            # county answered 403). The reader would stop on it and count as failed; the county is passed over and named
+            # instead, and nothing is done to get round the refusal.
+            return answer.status_code not in (401, 403, 429)
         except requests.RequestException as e:
             if "403" in str(e):  # the proxy's own refusal: the host is not allowed
                 return False
