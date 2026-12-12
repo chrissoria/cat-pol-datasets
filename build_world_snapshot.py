@@ -158,13 +158,14 @@ LEADER_TITLES = {
 def fetch_roles():
     """Committee chairs and chamber leaders from the public-domain congress-legislators project.
 
-    Returns {"chairs": {committee code: bioguide id}, "leaders": {"House"|"Senate"|"speaker": id}}.
+    Returns {"chairs": {committee code: bioguide id}, "leaders": {"House"|"Senate"|"speaker": id},
+    "current": {bioguide ids of everyone holding a seat today}}.
     Any failure (the host is not on the cloud allowlist, say) returns empty maps: the map
-    then shows robots where it would have shown a chair or leader.
+    then shows robots where it would have shown a chair or leader, and marks no one as gone.
     """
     import requests
 
-    roles = {"chairs": {}, "leaders": {}}
+    roles = {"chairs": {}, "leaders": {}, "current": set()}
     try:
         committees = requests.get(ROLES_SOURCE + "committee-membership-current.json", timeout=20).json()
         for code, people in committees.items():
@@ -174,6 +175,7 @@ def fetch_roles():
                 if (person.get("title") or "") in ("Chair", "Chairman", "Chairwoman") and person.get("bioguide"):
                     roles["chairs"][code.lower() + "00"] = person["bioguide"]
         legislators = requests.get(ROLES_SOURCE + "legislators-current.json", timeout=30).json()
+        roles["current"] = {legislator["id"]["bioguide"] for legislator in legislators if legislator.get("id", {}).get("bioguide")}
         for legislator in legislators:
             for role in legislator.get("leadership_roles") or []:
                 slot = LEADER_TITLES.get(role.get("title") or "")
@@ -488,6 +490,16 @@ def build(cache_file, roster=None, committees=None, roles=None, pending_file=Non
     find_actor = make_actor_finder(members)
     roles = fetch_roles() if roles is None else roles
     known = {member["id"] for member in members}
+    # The roster has everyone who sat in this Congress, so a seat that changed hands has two people in it. The app
+    # lists someone marked "left" but does not count or seat them. Only for the Congress now sitting (the list is of
+    # today's members), and only if the list arrived and looks whole.
+    current = roles.get("current") or set()
+    gone = known - current
+    if not final and congress == int(bills.CONGRESS) and current and len(gone) < len(known) / 4:
+        for member in members:
+            if member["id"] in gone:
+                member["left"] = True
+        log.info(f"{len(gone)} members of the roster no longer hold a seat")
     roles = {
         "chairs": {code: who for code, who in roles["chairs"].items() if who in known},
         "leaders": {slot: who for slot, who in roles["leaders"].items() if who in known},
